@@ -3,7 +3,7 @@
 
 fn write_stdout(s: str) needs { std.sys.Stdio } {
     let bs = std.bytes.of_str(s)
-    let _ = try { std.sys.Stdio.write_out(bs.view_of())? } catch { _ => {} }
+    let _ = try { std.sys.Stdio.write_out(bs.view_of())? } catch { std.sys.IoError { .. } => return }
 }
 
 fn write_output(s: str, out_path: str) -> bool needs { std.sys.Fs, std.sys.Stdio } {
@@ -14,7 +14,7 @@ fn write_output(s: str, out_path: str) -> bool needs { std.sys.Fs, std.sys.Stdio
     }
     let bs = std.bytes.of_str(s)
     try {
-        std.sys.Fs.write(out_path.clone(), bs)?
+        std.sys.Fs.write(out_path, bs)?
         true
     } catch {
         _ => {
@@ -30,11 +30,11 @@ fn scan_target(
     scan_sources: bool,
     max_src_files: u64,
 ) -> Result<ScanReport, str> needs { std.sys.Fs } {
-    let name = basename(target_path.clone())
+    let name = basename(target_path)
     let bundle = empty_bundle(name)
 
     if advisories_path.len() > 0u64 {
-        let adv_txt = try { std.sys.Fs.read_text(advisories_path.clone())? } catch {
+        let adv_txt = try { std.sys.Fs.read_text(advisories_path)? } catch {
             _ => return .Err("failed to read advisories file: $advisories_path")
         }
         match parse_advisories_json(adv_txt) {
@@ -43,12 +43,12 @@ fn scan_target(
         }
     }
 
-    if !is_dir(target_path.clone()) {
+    if !is_dir(target_path) {
         // Single-file mode (binary, package.lock, thorn.lock, package.blood, workspace.blood, .blood)
-        let bytes = try { std.sys.Fs.read(target_path.clone())? } catch {
+        let bytes = try { std.sys.Fs.read(target_path)? } catch {
             _ => return .Err("cannot read path: $target_path")
         }
-        let bname = basename(target_path.clone())
+        let bname = basename(target_path)
         bundle.files_scanned = 1u64
         bundle.bytes_scanned = bytes.len()
         if bname.ends_with(".wasm") || bname.ends_with(".so") || bname.ends_with(".dylib") || bname.ends_with(".dll") || bname.ends_with(".exe")
@@ -96,9 +96,9 @@ fn scan_target(
     for e in entries {
         let full = e.0.clone()
         let rel = e.1.clone()
-        let fname = basename(rel.clone())
+        let fname = basename(rel)
         if fname == "workspace.blood" {
-            let txt = try { std.sys.Fs.read_text(full)? } catch { _ => continue }
+            let txt = try { std.sys.Fs.read_text(full)? } catch { std.sys.IoError { .. } | std.Malformed { .. } => continue }
             bundle.files_scanned += 1u64
             bundle.bytes_scanned += txt.len()
             match parse_workspace_manifest(txt, rel) {
@@ -112,10 +112,10 @@ fn scan_target(
                 .None => bundle.parse_warnings.push("failed to parse $fname")
             }
         } else if fname == "package.blood" {
-            let txt = try { std.sys.Fs.read_text(full)? } catch { _ => continue }
+            let txt = try { std.sys.Fs.read_text(full)? } catch { std.sys.IoError { .. } | std.Malformed { .. } => continue }
             bundle.files_scanned += 1u64
             bundle.bytes_scanned += txt.len()
-            match parse_package_manifest(txt, rel.clone()) {
+            match parse_package_manifest(txt, rel) {
                 .Some(pm) => {
                     if rel == "package.blood" {
                         bundle.root_name = pm.name.clone()
@@ -131,13 +131,13 @@ fn scan_target(
                 .None => bundle.parse_warnings.push("failed to parse $rel")
             }
         } else if fname == "package.lock" {
-            let txt = try { std.sys.Fs.read_text(full)? } catch { _ => continue }
+            let txt = try { std.sys.Fs.read_text(full)? } catch { std.sys.IoError { .. } | std.Malformed { .. } => continue }
             bundle.files_scanned += 1u64
             bundle.bytes_scanned += txt.len()
             let lds = parse_package_lock(txt)
             for ld in lds { bundle.locked_deps.push(ld.clone()) }
         } else if fname == "thorn.lock" {
-            let txt = try { std.sys.Fs.read_text(full)? } catch { _ => continue }
+            let txt = try { std.sys.Fs.read_text(full)? } catch { std.sys.IoError { .. } | std.Malformed { .. } => continue }
             bundle.files_scanned += 1u64
             bundle.bytes_scanned += txt.len()
             match parse_thorn_lock(txt, rel) {
@@ -145,12 +145,12 @@ fn scan_target(
                 .Err(err) => bundle.parse_warnings.push(err)
             }
         } else if fname.ends_with(".wasm") || fname.ends_with(".so") || fname.ends_with(".dylib") || fname.ends_with(".dll") || fname.ends_with(".exe") {
-            let bs = try { std.sys.Fs.read(full)? } catch { _ => continue }
+            let bs = try { std.sys.Fs.read(full)? } catch { std.sys.IoError { .. } => continue }
             bundle.files_scanned += 1u64
             bundle.bytes_scanned += bs.len()
             bundle.binaries.push(inspect_binary(bs.view_of(), rel))
         } else if scan_sources && fname.ends_with(".blood") && src_count < max_src_files {
-            let txt = try { std.sys.Fs.read_text(full)? } catch { _ => continue }
+            let txt = try { std.sys.Fs.read_text(full)? } catch { std.sys.IoError { .. } | std.Malformed { .. } => continue }
             src_count += 1u64
             bundle.files_scanned += 1u64
             bundle.bytes_scanned += txt.len()
@@ -170,7 +170,7 @@ fn scan_target(
 
 fn print_usage() needs { std.sys.Stdio } {
     let msg = """
-blood-sbom 0.1.0 - Supply-chain SBOM, OpenVEX, capability lineage & binary auditor for Blood
+blood-sbom 0.2.0 - Supply-chain SBOM, OpenVEX, capability lineage & binary auditor for Blood
 
 Usage:
   blood-sbom scan [PATH] [options]        Scan a repo directory or single file (default PATH=.)
@@ -272,7 +272,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             "--deny-wasm-imports" => { deny_wasm = true; i += 1u64 }
             "--max-new-caps" => {
                 if i + 1u64 >= args.len() { std.sys.Stdio.eprintln("blood-sbom: --max-new-caps requires a number"); return 2u8 }
-                match (try { std.num.parse_u64(args[i + 1u64].clone())? } catch { _ => return 2u8 }) {
+                match (try { std.num.parse_u64(args[i + 1u64])? } catch { std.Malformed { .. } | std.Overflow { .. } => return 2u8 }) {
                     n => max_new_caps = .Some(n)
                 }
                 i += 2u64
@@ -309,9 +309,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         }
         let diff = diff_reports(base_rep, head_rep)
         let rendered = if fmt == "json" {
-            emit_diff_json(diff.clone(), pretty)
+            emit_diff_json(diff, pretty)
         } else {
-            emit_diff_markdown(diff.clone())
+            emit_diff_markdown(diff)
         }
         if !write_output(rendered, out_path) { return 1u8 }
         match max_new_caps {
@@ -344,12 +344,19 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             .Ok(r) => r
             .Err(e) => { std.sys.Stdio.eprintln("blood-sbom: $e"); return 1u8 }
         }
-        let rendered = match render_report(rep.clone(), fmt, pretty) {
+        let rendered = match render_report(rep, fmt, pretty) {
             .Ok(s) => s
             .Err(e) => { std.sys.Stdio.eprintln("blood-sbom: $e"); return 2u8 }
         }
         if !write_output(rendered, out_path) { return 1u8 }
-        let reasons = evaluate_gate(rep, fail_on, deny_tls, deny_crypto, deny_ffi, deny_wasm)
+        let policy = GatePolicy {
+            fail_on: fail_on
+            deny_unaudited_tls: deny_tls
+            deny_unaudited_crypto: deny_crypto
+            deny_ffi: deny_ffi
+            deny_wasm_imports: deny_wasm
+        }
+        let reasons = evaluate_gate(rep, policy)
         if reasons.len() > 0u64 {
             for r in reasons { std.sys.Stdio.eprintln("blood-sbom gate failed: $r") }
             return 3u8
@@ -364,15 +371,22 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             .Err(e) => { std.sys.Stdio.eprintln("blood-sbom: $e"); return 1u8 }
         }
         if cmd != "gate" || out_path.len() > 0u64 {
-            let rendered = match render_report(rep.clone(), fmt, pretty) {
+            let rendered = match render_report(rep, fmt, pretty) {
                 .Ok(s) => s
                 .Err(e) => { std.sys.Stdio.eprintln("blood-sbom: $e"); return 2u8 }
             }
             if !write_output(rendered, out_path) { return 1u8 }
         } else {
-            write_stdout(emit_markdown_summary(rep.clone()))
+            write_stdout(emit_markdown_summary(rep))
         }
-        let reasons = evaluate_gate(rep, fail_on, deny_tls, deny_crypto, deny_ffi, deny_wasm)
+        let policy = GatePolicy {
+            fail_on: fail_on
+            deny_unaudited_tls: deny_tls
+            deny_unaudited_crypto: deny_crypto
+            deny_ffi: deny_ffi
+            deny_wasm_imports: deny_wasm
+        }
+        let reasons = evaluate_gate(rep, policy)
         if reasons.len() > 0u64 {
             for r in reasons { std.sys.Stdio.eprintln("blood-sbom gate failed: $r") }
             return 3u8

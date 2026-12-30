@@ -2,53 +2,168 @@
 // Supports:
 // - HOL blood-advisories.json: [{"id","affected","fixed","shape"}] (applies to package "blood")
 // - Extended generic advisory array: [{"id","package","affected","fixed","summary","source"}]
+// - Native OSV v1.6 JSON objects, arrays, and {"vulns": [...]} batch envelopes
+
+fn opt_field_safe(c: std.json.Cursor, key: str) -> Option<std.json.Cursor> {
+    try { c.opt_field(key)? } catch { std.json.Bad { .. } => .None }
+}
+
+fn str_or_safe(c: std.json.Cursor, key: str, fb: str) -> str {
+    try { c.str_or(key, fb)? } catch { std.json.Bad { .. } => fb.clone() }
+}
+
+fn next_elem_safe(mut c: std.json.Cursor) -> Option<std.json.Cursor> {
+    try { c.next_elem()? } catch { std.json.Bad { .. } => .None }
+}
+
+/// Converts a single OSV v1.6 vulnerability JSON object into Advisory records.
+fn parse_osv_object(item: std.json.Cursor, mut out: Vec<Advisory>) -> bool {
+    let id = str_or_safe(item, "id", "")
+    let aff_cur = match opt_field_safe(item, "affected") {
+        .Some(c) => c
+        .None => return false
+    }
+    let summary = str_or_safe(item, "summary", "")
+    let cur = aff_cur
+    let added = false
+    loop (k: u64 = 0u64) {
+        if k >= 256u64 { break }
+        match next_elem_safe(mut cur) {
+            .Some(ae) => {
+                let pkg_name = match opt_field_safe(ae, "package") {
+                    .Some(pc) => str_or_safe(pc, "name", "")
+                    .None => ""
+                }
+                if pkg_name.len() > 0u64 {
+                    match opt_field_safe(ae, "ranges") {
+                        .Some(rc) => {
+                            let rcur = rc
+                            loop (rk: u64 = 0u64) {
+                                if rk >= 32u64 { break }
+                                match next_elem_safe(mut rcur) {
+                                    .Some(rg) => {
+                                        match opt_field_safe(rg, "events") {
+                                            .Some(ec) => {
+                                                let ecur = ec
+                                                let intro = ""
+                                                let fixed = ""
+                                                loop (ek: u64 = 0u64) {
+                                                    if ek >= 64u64 { break }
+                                                    match next_elem_safe(mut ecur) {
+                                                        .Some(ev) => {
+                                                            let iv = str_or_safe(ev, "introduced", "")
+                                                            let fv = str_or_safe(ev, "fixed", "")
+                                                            if iv.len() > 0u64 { intro = iv }
+                                                            if fv.len() > 0u64 { fixed = fv }
+                                                            continue(ek + 1u64)
+                                                        }
+                                                        .None => break
+                                                    }
+                                                }
+                                                if fixed.len() > 0u64 {
+                                                    let spec = if intro.len() > 0u64 && intro != "0" {
+                                                        ">=$intro, <$fixed"
+                                                    } else {
+                                                        "<$fixed"
+                                                    }
+                                                    out.push(Advisory {
+                                                        id: id.clone()
+                                                        source: "osv"
+                                                        package_name: pkg_name.clone()
+                                                        affected_spec: spec
+                                                        fixed_version: fixed
+                                                        summary: summary.clone()
+                                                    })
+                                                    added = true
+                                                }
+                                            }
+                                            .None => {}
+                                        }
+                                        continue(rk + 1u64)
+                                    }
+                                    .None => break
+                                }
+                            }
+                        }
+                        .None => {}
+                    }
+                }
+                continue(k + 1u64)
+            }
+            .None => break
+        }
+    }
+    added
+}
+
+fn is_osv_object(c: std.json.Cursor) -> bool {
+    match opt_field_safe(c, "affected") {
+        .Some(ac) => {
+            let k = try { ac.kind()? } catch { std.json.Bad { .. } => return false }
+            k == .Array
+        }
+        .None => false
+    }
+}
 
 pub fn parse_advisories_json(src: str) -> Result<Vec<Advisory>, str> {
     let out: Vec<Advisory> = []
     let bytes = std.bytes.of_str(src)
     let root = std.json.Cursor.new(bytes.view_of())
-    let kind = try { root.kind()? } catch { _ => return .Err("invalid advisories JSON") }
+    let kind = try { root.kind()? } catch { std.json.Bad { .. } => return .Err("invalid advisories JSON") }
+
+    if kind == .Object {
+        if is_osv_object(root) {
+            let _ = parse_osv_object(root, mut out)
+            return .Ok(out)
+        }
+    }
+
     let arr_cur = match kind {
         .Array => root
         .Object => {
-            match (try { root.opt_field("advisories")? } catch { _ => .None }) {
+            match opt_field_safe(root, "advisories") {
                 .Some(c) => c
                 .None => {
-                    match (try { root.opt_field("vulns")? } catch { _ => .None }) {
+                    match opt_field_safe(root, "vulns") {
                         .Some(c2) => c2
-                        .None => return .Err("advisories object missing advisories/vulns array")
+                        .None => return .Err("advisories object missing advisories/vulns/affected field")
                     }
                 }
             }
         }
         _ => return .Err("expected JSON array or object for advisories")
     }
+
     let cur = arr_cur
-    let count: u64 = 0u64
-    loop (count = 0u64) {
+    loop (count: u64 = 0u64) {
         if count >= 4096u64 { break }
-        match (try { cur.next_elem()? } catch { _ => .None }) {
+        match next_elem_safe(mut cur) {
             .Some(item) => {
-                let id = try { item.str_or("id", "")? } catch { _ => "" }
-                if id.len() > 0u64 {
-                    let pkg = try { item.str_or("package", "blood")? } catch { _ => "blood" }
-                    let affected = try { item.str_or("affected", "")? } catch { _ => "" }
-                    let fixed = try { item.str_or("fixed", "")? } catch { _ => "" }
-                    let shape = try { item.str_or("shape", "")? } catch { _ => "" }
-                    let summary = if shape.len() > 0u64 {
-                        shape
-                    } else {
-                        try { item.str_or("summary", "")? } catch { _ => "" }
+                if is_osv_object(item) {
+                    let _ = parse_osv_object(item, mut out)
+                } else {
+                    let id = str_or_safe(item, "id", "")
+                    if id.len() > 0u64 {
+                        let pkg = str_or_safe(item, "package", "blood")
+                        let affected = str_or_safe(item, "affected", "")
+                        let fixed = str_or_safe(item, "fixed", "")
+                        let shape = str_or_safe(item, "shape", "")
+                        let summary = if shape.len() > 0u64 {
+                            shape
+                        } else {
+                            str_or_safe(item, "summary", "")
+                        }
+                        let source = str_or_safe(item, "source", "blood-advisories")
+                        out.push(Advisory {
+                            id: id
+                            source: source
+                            package_name: pkg
+                            affected_spec: affected
+                            fixed_version: fixed
+                            summary: summary
+                        })
                     }
-                    let source = try { item.str_or("source", "blood-advisories")? } catch { _ => "blood-advisories" }
-                    out.push(Advisory {
-                        id: id
-                        source: source
-                        package_name: pkg
-                        affected_spec: affected
-                        fixed_version: fixed
-                        summary: summary
-                    })
                 }
                 continue(count + 1u64)
             }
@@ -88,7 +203,7 @@ pub fn evaluate_advisories(
                 })
                 continue
             }
-            let hit = version_matches_spec(toolchain.clone(), adv.affected_spec.clone())
+            let hit = version_matches_spec(toolchain, adv.affected_spec)
             if hit {
                 vex.push(VexStatement {
                     advisory_id: adv.id.clone()
@@ -124,12 +239,11 @@ pub fn evaluate_advisories(
             continue
         }
 
-        // Package-specific advisories
         let matched_any = false
         for node in nodes {
             if node.name == adv.package_name {
                 matched_any = true
-                let hit = version_matches_spec(node.version.clone(), adv.affected_spec.clone())
+                let hit = version_matches_spec(node.version, adv.affected_spec)
                 if hit {
                     vex.push(VexStatement {
                         advisory_id: adv.id.clone()

@@ -243,9 +243,13 @@ pub struct BinInfo {
     pub exports: Vec<str>
     pub rpaths: Vec<str>
     pub interp: str
+    pub soname: str
     pub min_glibc: str
     pub isa_note: str
     pub has_rwx: bool
+    pub is_pie: bool
+    pub has_nx: bool
+    pub has_aslr: bool
     pub has_adhoc_sig: bool
     pub is_signed: bool
     pub wasm_import_count: u64

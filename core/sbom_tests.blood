@@ -153,6 +153,11 @@ let ok = 42
     let clean = scan_blood_source(src, "safe.blood")
     assert clean.len() == 0u64
 
+    // Multi-line block string literal must not produce false positives
+    let q = "\"\"\""
+    let block_src = "let table = $q\nhttp.tls|Clock,Fs,Net\nstd.crypto|none\nstd.Unsafe|none\n$q\nlet x = 1\n"
+    assert scan_blood_source(block_src, "table.blood").len() == 0u64
+
     let risky = """
 fn bad() {
     let x = std.crypto.sha256([])
@@ -223,23 +228,23 @@ test "capgraph detects transitive tls, cycles, advisories, and diff creep" {
     assert head_rep.vex[0].status == "fixed"
 
     // Snapshot round-trip + diff
-    let snap = emit_snapshot_json(base_rep.clone(), false)
+    let snap = emit_snapshot_json(base_rep, false)
     let base_rt = match parse_snapshot_json(snap) {
         .Ok(r) => r
         .Err(_) => { assert false; return }
     }
-    let diff = diff_reports(base_rt, head_rep.clone())
+    let diff = diff_reports(base_rt, head_rep)
     assert diff.added_deps.len() == 2u64
     assert diff.widened_caps.len() == 1u64
     assert diff.net_new_caps_count >= 3u64
     assert diff.new_unaudited.len() >= 1u64
 
     // All emitters produce non-empty well-formed output
-    assert emit_cyclonedx(head_rep.clone(), false).contains("\"specVersion\":\"1.6\"")
-    assert emit_spdx(head_rep.clone(), false).contains("spdx-context.jsonld")
-    assert emit_openvex(head_rep.clone(), false).contains("openvex.dev/ns/v0.2.0")
-    assert emit_sarif(head_rep.clone(), false).contains("sarif-2.1.0.json")
-    assert emit_mermaid(head_rep.clone()).contains("flowchart LR")
+    assert emit_cyclonedx(head_rep, false).contains("\"specVersion\":\"1.6\"")
+    assert emit_spdx(head_rep, false).contains("spdx-context.jsonld")
+    assert emit_openvex(head_rep, false).contains("openvex.dev/ns/v0.2.0")
+    assert emit_sarif(head_rep, false).contains("sarif-2.1.0.json")
+    assert emit_mermaid(head_rep).contains("flowchart LR")
     assert emit_dot(head_rep).contains("digraph blood_sbom")
 }
 
@@ -296,11 +301,11 @@ test "property: parsers never panic on arbitrary byte sequences" (seed: u64, mut
     let bi = inspect_binary(bs.view_of(), "fuzz.bin")
     assert bi.size_bytes == n
     let txt = std.text.from_utf8_lossy(bs.view_of())
-    let _ = parse_package_manifest(txt.clone(), "fuzz.blood")
-    let _ = parse_workspace_manifest(txt.clone(), "ws.blood")
-    let _ = parse_package_lock(txt.clone())
-    let _ = parse_thorn_lock(txt.clone(), "thorn.lock")
-    let _ = parse_semver(txt.clone())
+    let _ = parse_package_manifest(txt, "fuzz.blood")
+    let _ = parse_workspace_manifest(txt, "ws.blood")
+    let _ = parse_package_lock(txt)
+    let _ = parse_thorn_lock(txt, "thorn.lock")
+    let _ = parse_semver(txt)
     let _ = scan_blood_source(txt, "fuzz.blood")
 }
 
@@ -332,6 +337,182 @@ test "property: capability popcount bounds and json escaping roundtrip" (seed: u
     assert !js.contains("\n")
     // Verify std.json.Cursor decodes the escaped string back cleanly
     let cur = std.json.Cursor.new(buf.view_of())
-    let decoded = try { cur.as_str()? } catch { _ => "" }
+    let decoded = cur.as_str()?
     assert decoded == weird
+}
+
+test "native OSV v1.6 JSON object and vulns batch envelope" {
+    let osv_single = """
+{
+  "id": "OSV-2026-0042",
+  "summary": "Memory safety bug in demo parser",
+  "affected": [
+    {
+      "package": { "name": "http", "ecosystem": "Blood" },
+      "ranges": [
+        {
+          "type": "SEMVER",
+          "events": [{ "introduced": "0.1.0" }, { "fixed": "0.2.0" }]
+        }
+      ]
+    }
+  ]
+}
+"""
+    match parse_advisories_json(osv_single) {
+        .Ok(advs) => {
+            assert advs.len() == 1u64
+            assert advs[0].id == "OSV-2026-0042"
+            assert advs[0].source == "osv"
+            assert advs[0].package_name == "http"
+            assert version_matches_spec("0.1.5", advs[0].affected_spec)
+            assert !version_matches_spec("0.2.0", advs[0].affected_spec)
+            assert !version_matches_spec("0.0.9", advs[0].affected_spec)
+        }
+        .Err(_) => assert false
+    }
+
+    let osv_batch = """
+{
+  "vulns": [
+    {
+      "id": "GHSA-batch-1",
+      "summary": "Toolchain issue",
+      "affected": [
+        {
+          "package": { "name": "blood" },
+          "ranges": [{ "events": [{ "introduced": "0" }, { "fixed": "0.0.25" }] }]
+        }
+      ]
+    }
+  ]
+}
+"""
+    match parse_advisories_json(osv_batch) {
+        .Ok(advs) => {
+            assert advs.len() == 1u64
+            assert version_matches_spec("0.0.24", advs[0].affected_spec)
+            assert !version_matches_spec("0.0.25", advs[0].affected_spec)
+        }
+        .Err(_) => assert false
+    }
+}
+
+test "bininspect parses crafted PE32+ DLL import table and missing ASLR/DEP" {
+    let p: Vec<u8> = Vec.filled(512u64, 0u8)
+    // DOS header MZ + e_lfanew=64
+    p[0] = 77u8; p[1] = 90u8; p[0x3c] = 64u8
+    // PE\0\0 at 64, Machine=0x8664 (AMD64), NumberOfSections=1, SizeOfOptionalHeader=240
+    p[64] = 80u8; p[65] = 69u8
+    p[68] = 0x64u8; p[69] = 0x86u8
+    p[70] = 1u8
+    p[84] = 240u8
+    // Optional header PE32+ (0x20b) at 88; DllCharacteristics at 88+70=158 -> 0 (no ASLR, no NX)
+    p[88] = 0x0bu8; p[89] = 0x02u8
+    // DataDirectory[1] Import Table at 88+112+8=208: RVA=0x1000, size=40
+    p[208] = 0x00u8; p[209] = 0x10u8
+    p[212] = 40u8
+    // Section header 0 at 88+240=328: ".rdata", vsize=0x100, vaddr=0x1000, rawsize=0x100, rawptr=384, chars=RWX(0xe0000000)
+    p[328] = 46u8; p[329] = 114u8; p[330] = 100u8
+    p[337] = 1u8
+    p[341] = 0x10u8
+    p[345] = 1u8
+    p[348] = 128u8; p[349] = 1u8 // rawptr = 384 (0x180)
+    p[367] = 0xe0u8 // RWX
+    // Import descriptor at 384: Name RVA = 0x1030 -> file offset 384 + 48 = 432
+    p[384 + 12] = 0x30u8; p[384 + 13] = 0x10u8
+    // DLL name "KERNEL32.dll\0" at 432
+    let dll = "KERNEL32.dll"
+    for i in 0..dll.len() { p[432 + i] = dll.byte(i) }
+
+    let bi = inspect_binary(p.view_of(), "app.exe")
+    assert bi.format == "pe32+"
+    assert bi.arch == "x86_64"
+    assert bi.has_rwx
+    assert !bi.has_aslr
+    assert !bi.has_nx
+    assert bi.imports.len() == 1u64
+    assert bi.imports[0] == "KERNEL32.dll"
+}
+
+test "bininspect parses crafted Mach-O 64 PIE, dylib load, and code signature" {
+    let m: Vec<u8> = Vec.filled(128u64, 0u8)
+    // MH_MAGIC_64 LE: 0xfeedfacf -> cf fa ed fe
+    m[0] = 0xcfu8; m[1] = 0xfau8; m[2] = 0xedu8; m[3] = 0xfeu8
+    // cputype CPU_TYPE_ARM64 (0x0100000c)
+    m[4] = 0x0cu8; m[7] = 0x01u8
+    // filetype MH_EXECUTE (2), ncmds=2, flags=MH_PIE (0x00200000)
+    m[12] = 2u8
+    m[16] = 2u8
+    m[26] = 0x20u8
+    // Load command 0 at 32: LC_LOAD_DYLIB (0xc), cmdsize=48, name_off=24
+    m[32] = 0x0cu8; m[36] = 48u8; m[40] = 24u8
+    let lib = "/usr/lib/libSystem.B.dylib"
+    for i in 0..23u64 { m[56 + i] = lib.byte(i) }
+    // Load command 1 at 80: LC_CODE_SIGNATURE (0x1d), cmdsize=16
+    m[80] = 0x1du8; m[84] = 16u8
+
+    let bi = inspect_binary(m.view_of(), "tool")
+    assert bi.format == "macho64"
+    assert bi.arch == "arm64"
+    assert bi.is_pie
+    assert bi.is_signed
+    assert bi.imports.len() == 1u64
+}
+
+test "bininspect detects ELF64 x86-64-v3 GNU property note and non-PIE" {
+    let e: Vec<u8> = Vec.filled(200u64, 0u8)
+    e[0] = 0x7fu8; e[1] = 69u8; e[2] = 76u8; e[3] = 70u8
+    e[4] = 2u8; e[5] = 1u8
+    e[16] = 2u8 // ET_EXEC (non-PIE)
+    e[18] = 62u8 // x86_64
+    e[32] = 64u8 // e_phoff
+    e[54] = 56u8 // e_phentsize
+    e[56] = 1u8  // e_phnum
+    // PT_NOTE (4) at offset 128, filesz 32
+    e[64] = 4u8
+    e[72] = 128u8
+    e[96] = 32u8
+    // Note header at 128: namesz=4 ("GNU\0"), descsz=16, type=5 (NT_GNU_PROPERTY_TYPE_0)
+    e[128] = 4u8; e[132] = 16u8; e[136] = 5u8
+    e[140] = 71u8; e[141] = 78u8; e[142] = 85u8
+    // Property at 144: type=0xc0008002 (GNU_PROPERTY_X86_ISA_1_NEEDED), datasz=4, bits=0x4 (v3)
+    e[144] = 0x02u8; e[145] = 0x80u8; e[146] = 0x00u8; e[147] = 0xc0u8
+    e[148] = 4u8
+    e[152] = 4u8
+
+    let bi = inspect_binary(e.view_of(), "exec.elf")
+    assert bi.format == "elf64"
+    assert !bi.is_pie
+    assert bi.isa_note == "x86-64-v3"
+    assert !bi.has_nx
+}
+
+test "capgraph scales cleanly with 300 distinct locked deps and preserves taint" {
+    let b = empty_bundle("big")
+    for i in 0..300u64 {
+        let next_deps: Vec<str> = if i + 1u64 < 300u64 { ["dep_${i + 1u64}"] } else { ["tls.io"] }
+        b.locked_deps.push(LockedDep {
+            name: "dep_$i"
+            url: "https://github.com/example/repo.git"
+            version: "0.1.0"
+            ref_name: "refs/tags/v0.1.0"
+            commit: "427981f4d5a53da52eaa1f70b75170bd23c2de46"
+            hash: "blake3:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+            path: ""
+            deps: next_deps
+            caps_declared: true
+            caps_mask: CAP_FS
+            test_only: false
+        })
+    }
+    let rep = analyze_bundle(b)
+    assert rep.nodes.len() == 300u64
+    assert !rep.has_cycles
+    // Bidirectional sweep guarantees full 300-hop taint propagation to EVERY node
+    let tainted: u64 = 0u64
+    for n in rep.nodes {
+        if n.uses_unaudited_tls { tainted += 1u64 }
+    }
+    assert tainted == 300u64
 }

@@ -10,7 +10,7 @@ fn has_str(xs: [str], target: str) -> bool {
 
 fn push_unique_str(mut xs: Vec<str>, val: str) {
     if val.len() == 0u64 { return }
-    if !has_str(xs.view_of(), val.clone()) {
+    if !has_str(xs.view_of(), val) {
         xs.push(val.clone())
     }
 }
@@ -21,7 +21,7 @@ fn is_commit_sha(s: str) -> bool {
 
 /// Resolves a ScanBundle into a complete deterministic ScanReport.
 pub fn analyze_bundle(bundle: ScanBundle) -> ScanReport {
-    let key = derive_sip_key("blood-sbom:capgraph:v1", bundle.root_name.clone())
+    let key = derive_sip_key("blood-sbom:capgraph:v1", bundle.root_name)
     let idx_map: std.SecureMap<str, u64> = std.SecureMap.with_key(key)
     let nodes: Vec<EffectiveNode> = []
     let findings: Vec<Finding> = []
@@ -47,7 +47,7 @@ pub fn analyze_bundle(bundle: ScanBundle) -> ScanReport {
             let eff_caps = if pkg.caps_declared { pkg.caps_mask } else { CAP_ALL }
             let pos = nodes.len()
             idx_map.insert(pkg.name.clone(), pos)
-            let pkg_purl = build_purl(pkg.name.clone(), "", pkg.version.clone(), "", pkg.manifest_path.clone())
+            let pkg_purl = build_purl(pkg.name, "", pkg.version, "", pkg.manifest_path)
             nodes.push(EffectiveNode {
                 name: pkg.name.clone()
                 kind: "workspace-package"
@@ -107,7 +107,7 @@ pub fn analyze_bundle(bundle: ScanBundle) -> ScanReport {
         }
         // Check explicit Dep entries for unpinned git refs and allow_ffi / allow_callbacks
         for d in pkg.deps {
-            if d.source_kind == .Git && !is_commit_sha(d.rev.clone()) && d.ref_name.starts_with("branch:") {
+            if d.source_kind == .Git && !is_commit_sha(d.rev) && d.ref_name.starts_with("branch:") {
                 findings.push(Finding {
                     rule_id: "BSBOM-PIN-001"
                     severity: .High
@@ -146,10 +146,10 @@ pub fn analyze_bundle(bundle: ScanBundle) -> ScanReport {
 
     // 2. Merge locked dependencies from package.lock
     for ld in bundle.locked_deps {
-        let unpinned = ld.commit.len() == 0u64 || !is_commit_sha(ld.commit.clone())
-        let purl = build_purl(ld.name.clone(), ld.url.clone(), ld.version.clone(), ld.commit.clone(), ld.path.clone())
-        let tls_flag = is_unaudited_tls_pkg(ld.name.clone())
-        let crypto_flag = is_unaudited_crypto_pkg(ld.name.clone())
+        let unpinned = ld.commit.len() == 0u64 || !is_commit_sha(ld.commit)
+        let purl = build_purl(ld.name, ld.url, ld.version, ld.commit, ld.path)
+        let tls_flag = is_unaudited_tls_pkg(ld.name)
+        let crypto_flag = is_unaudited_crypto_pkg(ld.name)
         match idx_map.get_cloned_str(ld.name.clone()) {
             .Some(pos) => {
                 nodes[pos].source_url = ld.url.clone()
@@ -251,7 +251,7 @@ pub fn analyze_bundle(bundle: ScanBundle) -> ScanReport {
                     name: g.target.clone()
                     kind: "granted-transitive"
                     version: "0.0.0"
-                    purl: build_purl(g.target.clone(), "", "", "", "")
+                    purl: build_purl(g.target, "", "", "", "")
                     source_url: ""
                     commit: ""
                     hash: ""
@@ -264,8 +264,8 @@ pub fn analyze_bundle(bundle: ScanBundle) -> ScanReport {
                     uses_unsafe: false
                     test_only: false
                     unpinned: false
-                    uses_unaudited_crypto: is_unaudited_crypto_pkg(g.target.clone())
-                    uses_unaudited_tls: is_unaudited_tls_pkg(g.target.clone())
+                    uses_unaudited_crypto: is_unaudited_crypto_pkg(g.target)
+                    uses_unaudited_tls: is_unaudited_tls_pkg(g.target)
                     deps: []
                     grant_chain: chain.clone()
                 })
@@ -340,21 +340,21 @@ pub fn analyze_bundle(bundle: ScanBundle) -> ScanReport {
         if root_has_unsafe { nodes[0].uses_unsafe = true }
     }
 
-    // 5. Fixed-point transitive propagation (bounded iterations; detects cycles)
+    // 5. Fixed-point transitive propagation (forward + reverse sweep converges in O(1) on DAG chains)
     let n = nodes.len()
-    let max_iters = if n < 128u64 { n + 2u64 } else { 128u64 }
+    let max_iters = if n < 1024u64 { n + 2u64 } else { 1024u64 }
     for _ in 0..max_iters {
         let changed = false
-        for i in 0..n {
+        for step in 0..(n * 2u64) {
+            let i = if step < n { step } else { (n * 2u64 - 1u64) - step }
             let cur_caps = nodes[i].effective_caps
             let cur_tls = nodes[i].uses_unaudited_tls
             let cur_crypto = nodes[i].uses_unaudited_crypto
             let cur_ffi = nodes[i].has_ffi
             for dn in nodes[i].deps {
-                match idx_map.get_cloned_str(dn.clone()) {
+                match idx_map.get_cloned_str(dn) {
                     .Some(j) => {
                         if j != i {
-                            // Propagate transitive unaudited crypto/TLS & FFI upward (and lock caps only when child has declared caps)
                             if nodes[j].uses_unaudited_tls { cur_tls = true }
                             if nodes[j].uses_unaudited_crypto { cur_crypto = true }
                             if nodes[j].has_ffi || nodes[j].allow_ffi { cur_ffi = true }
@@ -364,8 +364,8 @@ pub fn analyze_bundle(bundle: ScanBundle) -> ScanReport {
                         }
                     }
                     .None => {
-                        if is_unaudited_tls_pkg(dn.clone()) { cur_tls = true }
-                        if is_unaudited_crypto_pkg(dn.clone()) { cur_crypto = true }
+                        if is_unaudited_tls_pkg(dn) { cur_tls = true }
+                        if is_unaudited_crypto_pkg(dn) { cur_crypto = true }
                     }
                 }
             }
@@ -397,8 +397,8 @@ pub fn analyze_bundle(bundle: ScanBundle) -> ScanReport {
             let ei = stack_edge[top]
             if ei >= nodes[u].deps.len() {
                 color[u] = 2u8
-                let _ = try { stack_node.pop()? } catch { _ => 0u64 }
-                let _ = try { stack_edge.pop()? } catch { _ => 0u64 }
+                let _ = try { stack_node.pop()? } catch { std.NotFound { .. } => 0u64 }
+                let _ = try { stack_edge.pop()? } catch { std.NotFound { .. } => 0u64 }
                 continue
             }
             stack_edge[top] = ei + 1u64
@@ -465,7 +465,7 @@ pub fn analyze_bundle(bundle: ScanBundle) -> ScanReport {
     for tl in bundle.thorn_locks {
         for tp in tl.packages {
             thorn_packages.push(tp.clone())
-            if !is_hex_len(tp.revision.clone(), 40u64) {
+            if !is_hex_len(tp.revision, 40u64) {
                 findings.push(Finding {
                     rule_id: "BSBOM-THORN-001"
                     severity: .Medium
@@ -479,7 +479,7 @@ pub fn analyze_bundle(bundle: ScanBundle) -> ScanReport {
         }
         for ts in tl.sources {
             thorn_sources.push(ts.clone())
-            if !is_hex_len(ts.sha256.clone(), 64u64) {
+            if !is_hex_len(ts.sha256, 64u64) {
                 findings.push(Finding {
                     rule_id: "BSBOM-THORN-002"
                     severity: .High
@@ -517,6 +517,16 @@ pub fn analyze_bundle(bundle: ScanBundle) -> ScanReport {
                     line: 1u64
                     evidence: bi.sha256.clone()
                 })
+            } else if w.contains("PIE") || w.contains("ASLR") || w.contains("NX") || w.contains("DEP") {
+                findings.push(Finding {
+                    rule_id: "BSBOM-BIN-003"
+                    severity: .Medium
+                    message: w.clone()
+                    component: bi.path.clone()
+                    file: bi.path.clone()
+                    line: 1u64
+                    evidence: bi.sha256.clone()
+                })
             }
         }
         if bi.format == "wasm32" && bi.wasm_import_count > 0u64 {
@@ -536,9 +546,9 @@ pub fn analyze_bundle(bundle: ScanBundle) -> ScanReport {
     // 8. Evaluate advisories -> OpenVEX + findings
     let (vex, adv_findings) = evaluate_advisories(
         bundle.advisories.view_of(),
-        toolchain.clone(),
+        toolchain,
         nodes.view_of(),
-        bundle.root_name.clone(),
+        bundle.root_name,
     )
     for af in adv_findings {
         findings.push(af.clone())
@@ -582,7 +592,7 @@ pub fn analyze_bundle(bundle: ScanBundle) -> ScanReport {
 /// Computes a privilege-creep diff between a base and head ScanReport.
 pub fn diff_reports(base: ScanReport, head: ScanReport) -> SnapshotDiff {
     let key = derive_sip_key("blood-sbom:diff:v1", "${base.root_name}:${head.root_name}")
-    let base_map: std.SecureMap<str, u64> = std.SecureMap.with_key(key.clone())
+    let base_map: std.SecureMap<str, u64> = std.SecureMap.with_key(key)
     let head_map: std.SecureMap<str, u64> = std.SecureMap.with_key(key)
     for i in 0..base.nodes.len() {
         base_map.insert(base.nodes[i].name.clone(), i)
@@ -651,7 +661,7 @@ pub fn diff_reports(base: ScanReport, head: ScanReport) -> SnapshotDiff {
     for h in head.binaries {
         for imp in h.imports {
             let tag = "${h.path}:$imp"
-            if !has_str(base_imps.view_of(), tag.clone()) {
+            if !has_str(base_imps.view_of(), tag) {
                 new_bin_imports.push(tag)
             }
         }

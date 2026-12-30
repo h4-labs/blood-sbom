@@ -4,9 +4,9 @@ pub fn emit_snapshot_json(report: ScanReport, pretty: bool) -> str {
     let out = std.bytes.Bytes.new()
     out.push_byte(123u8)
     push_kv_str(mut out, "schema", "blood-sbom-snapshot/v1", false)
-    push_kv_str(mut out, "root_name", report.root_name.clone(), true)
-    push_kv_str(mut out, "root_version", report.root_version.clone(), true)
-    push_kv_str(mut out, "toolchain", report.toolchain.clone(), true)
+    push_kv_str(mut out, "root_name", report.root_name, true)
+    push_kv_str(mut out, "root_version", report.root_version, true)
+    push_kv_str(mut out, "toolchain", report.toolchain, true)
     push_kv_u64(mut out, "total_effective_caps", report.total_effective_caps.to_u64(), true)
     push_kv_str(mut out, "effective_caps_summary", cap_summary(report.total_effective_caps), true)
     push_kv_bool(mut out, "has_cycles", report.has_cycles, true)
@@ -19,13 +19,13 @@ pub fn emit_snapshot_json(report: ScanReport, pretty: bool) -> str {
         if i > 0u64 { out.push_byte(44u8) }
         let n = report.nodes[i]
         out.push_byte(123u8)
-        push_kv_str(mut out, "name", n.name.clone(), false)
-        push_kv_str(mut out, "kind", n.kind.clone(), true)
-        push_kv_str(mut out, "version", n.version.clone(), true)
-        push_kv_str(mut out, "purl", n.purl.clone(), true)
-        push_kv_str(mut out, "commit", n.commit.clone(), true)
-        push_kv_str(mut out, "hash", n.hash.clone(), true)
-        push_kv_str(mut out, "path", n.path.clone(), true)
+        push_kv_str(mut out, "name", n.name, false)
+        push_kv_str(mut out, "kind", n.kind, true)
+        push_kv_str(mut out, "version", n.version, true)
+        push_kv_str(mut out, "purl", n.purl, true)
+        push_kv_str(mut out, "commit", n.commit, true)
+        push_kv_str(mut out, "hash", n.hash, true)
+        push_kv_str(mut out, "path", n.path, true)
         push_kv_bool(mut out, "declared_caps_known", n.declared_caps_known, true)
         push_kv_u64(mut out, "declared_caps", n.declared_caps.to_u64(), true)
         push_kv_u64(mut out, "effective_caps", n.effective_caps.to_u64(), true)
@@ -36,7 +36,7 @@ pub fn emit_snapshot_json(report: ScanReport, pretty: bool) -> str {
         push_kv_bool(mut out, "unpinned", n.unpinned, true)
         push_kv_bool(mut out, "uses_unaudited_crypto", n.uses_unaudited_crypto, true)
         push_kv_bool(mut out, "uses_unaudited_tls", n.uses_unaudited_tls, true)
-        push_kv_str(mut out, "grant_chain", n.grant_chain.clone(), true)
+        push_kv_str(mut out, "grant_chain", n.grant_chain, true)
         push_kv_key(mut out, "deps", true)
         push_str_array(mut out, n.deps.view_of())
         out.push_byte(125u8)
@@ -49,11 +49,11 @@ pub fn emit_snapshot_json(report: ScanReport, pretty: bool) -> str {
         if i > 0u64 { out.push_byte(44u8) }
         let tp = report.thorn_packages[i]
         out.push_byte(123u8)
-        push_kv_str(mut out, "name", tp.name.clone(), false)
-        push_kv_str(mut out, "version", tp.version.clone(), true)
-        push_kv_str(mut out, "recipe", tp.recipe.clone(), true)
-        push_kv_str(mut out, "revision", tp.revision.clone(), true)
-        push_kv_str(mut out, "bundle", tp.bundle.clone(), true)
+        push_kv_str(mut out, "name", tp.name, false)
+        push_kv_str(mut out, "version", tp.version, true)
+        push_kv_str(mut out, "recipe", tp.recipe, true)
+        push_kv_str(mut out, "revision", tp.revision, true)
+        push_kv_str(mut out, "bundle", tp.bundle, true)
         out.push_byte(125u8)
     }
     out.push_byte(93u8)
@@ -64,15 +64,20 @@ pub fn emit_snapshot_json(report: ScanReport, pretty: bool) -> str {
         if i > 0u64 { out.push_byte(44u8) }
         let bi = report.binaries[i]
         out.push_byte(123u8)
-        push_kv_str(mut out, "path", bi.path.clone(), false)
-        push_kv_str(mut out, "format", bi.format.clone(), true)
-        push_kv_str(mut out, "arch", bi.arch.clone(), true)
-        push_kv_str(mut out, "sha256", bi.sha256.clone(), true)
+        push_kv_str(mut out, "path", bi.path, false)
+        push_kv_str(mut out, "format", bi.format, true)
+        push_kv_str(mut out, "arch", bi.arch, true)
+        push_kv_str(mut out, "sha256", bi.sha256, true)
         push_kv_u64(mut out, "size_bytes", bi.size_bytes, true)
         push_kv_bool(mut out, "has_rwx", bi.has_rwx, true)
+        push_kv_bool(mut out, "is_pie", bi.is_pie, true)
+        push_kv_bool(mut out, "has_nx", bi.has_nx, true)
+        push_kv_bool(mut out, "has_aslr", bi.has_aslr, true)
         push_kv_bool(mut out, "is_signed", bi.is_signed, true)
-        push_kv_str(mut out, "interp", bi.interp.clone(), true)
-        push_kv_str(mut out, "min_glibc", bi.min_glibc.clone(), true)
+        push_kv_str(mut out, "interp", bi.interp, true)
+        push_kv_str(mut out, "soname", bi.soname, true)
+        push_kv_str(mut out, "min_glibc", bi.min_glibc, true)
+        push_kv_str(mut out, "isa_note", bi.isa_note, true)
         push_kv_u64(mut out, "wasm_import_count", bi.wasm_import_count, true)
         push_kv_key(mut out, "imports", true)
         push_str_array(mut out, bi.imports.view_of())
@@ -92,13 +97,13 @@ pub fn emit_snapshot_json(report: ScanReport, pretty: bool) -> str {
         if i > 0u64 { out.push_byte(44u8) }
         let f = report.findings[i]
         out.push_byte(123u8)
-        push_kv_str(mut out, "rule_id", f.rule_id.clone(), false)
+        push_kv_str(mut out, "rule_id", f.rule_id, false)
         push_kv_str(mut out, "severity", severity_str(f.severity), true)
-        push_kv_str(mut out, "component", f.component.clone(), true)
-        push_kv_str(mut out, "file", f.file.clone(), true)
+        push_kv_str(mut out, "component", f.component, true)
+        push_kv_str(mut out, "file", f.file, true)
         push_kv_u64(mut out, "line", f.line, true)
-        push_kv_str(mut out, "message", f.message.clone(), true)
-        push_kv_str(mut out, "evidence", f.evidence.clone(), true)
+        push_kv_str(mut out, "message", f.message, true)
+        push_kv_str(mut out, "evidence", f.evidence, true)
         out.push_byte(125u8)
     }
     out.push_byte(93u8)
@@ -109,11 +114,11 @@ pub fn emit_snapshot_json(report: ScanReport, pretty: bool) -> str {
         if i > 0u64 { out.push_byte(44u8) }
         let v = report.vex[i]
         out.push_byte(123u8)
-        push_kv_str(mut out, "advisory_id", v.advisory_id.clone(), false)
-        push_kv_str(mut out, "status", v.status.clone(), true)
-        push_kv_str(mut out, "justification", v.justification.clone(), true)
-        push_kv_str(mut out, "product_ref", v.product_ref.clone(), true)
-        push_kv_str(mut out, "impact_statement", v.impact_statement.clone(), true)
+        push_kv_str(mut out, "advisory_id", v.advisory_id, false)
+        push_kv_str(mut out, "status", v.status, true)
+        push_kv_str(mut out, "justification", v.justification, true)
+        push_kv_str(mut out, "product_ref", v.product_ref, true)
+        push_kv_str(mut out, "impact_statement", v.impact_statement, true)
         out.push_byte(125u8)
     }
     out.push_byte(93u8)
@@ -127,35 +132,35 @@ pub fn emit_snapshot_json(report: ScanReport, pretty: bool) -> str {
 pub fn parse_snapshot_json(src: str) -> Result<ScanReport, str> {
     let bytes = std.bytes.of_str(src)
     let root = std.json.Cursor.new(bytes.view_of())
-    let schema = try { root.str_or("schema", "")? } catch { _ => return .Err("invalid snapshot JSON") }
+    let schema = json_str_or(root, "schema", "")
     if schema != "blood-sbom-snapshot/v1" {
         return .Err("unsupported snapshot schema: $schema")
     }
-    let root_name = try { root.str_or("root_name", "unknown")? } catch { _ => "unknown" }
-    let root_version = try { root.str_or("root_version", "0.0.0")? } catch { _ => "0.0.0" }
-    let toolchain = try { root.str_or("toolchain", "")? } catch { _ => "" }
-    let total_caps = (try { root.u64_or("total_effective_caps", 0u64)? } catch { _ => 0u64 }).to_u16()
-    let has_cycles = try { root.bool_or("has_cycles", false)? } catch { _ => false }
+    let root_name = json_str_or(root, "root_name", "unknown")
+    let root_version = json_str_or(root, "root_version", "0.0.0")
+    let toolchain = json_str_or(root, "toolchain", "")
+    let total_caps = (json_u64_or(root, "total_effective_caps", 0u64)).to_u16()
+    let has_cycles = json_bool_or(root, "has_cycles", false)
     let nodes: Vec<EffectiveNode> = []
     let binaries: Vec<BinInfo> = []
     let findings: Vec<Finding> = []
 
-    match (try { root.opt_field("nodes")? } catch { _ => .None }) {
+    match (json_opt_field(root, "nodes")) {
         .Some(nc) => {
             let cur = nc
             loop (k: u64 = 0u64) {
                 if k >= 16384u64 { break }
-                match (try { cur.next_elem()? } catch { _ => .None }) {
+                match (json_next_elem(mut cur)) {
                     .Some(it) => {
                         let deps: Vec<str> = []
-                        match (try { it.opt_field("deps")? } catch { _ => .None }) {
+                        match (json_opt_field(it, "deps")) {
                             .Some(dc) => {
                                 let dcur = dc
                                 loop (j: u64 = 0u64) {
                                     if j >= 2048u64 { break }
-                                    match (try { dcur.next_elem()? } catch { _ => .None }) {
+                                    match (json_next_elem(mut dcur)) {
                                         .Some(de) => {
-                                            deps.push(try { de.as_str()? } catch { _ => "" })
+                                            deps.push(json_as_str(de))
                                             continue(j + 1u64)
                                         }
                                         .None => break
@@ -165,26 +170,26 @@ pub fn parse_snapshot_json(src: str) -> Result<ScanReport, str> {
                             .None => {}
                         }
                         nodes.push(EffectiveNode {
-                            name: try { it.str_or("name", "")? } catch { _ => "" }
-                            kind: try { it.str_or("kind", "")? } catch { _ => "" }
-                            version: try { it.str_or("version", "")? } catch { _ => "" }
-                            purl: try { it.str_or("purl", "")? } catch { _ => "" }
+                            name: json_str_or(it, "name", "")
+                            kind: json_str_or(it, "kind", "")
+                            version: json_str_or(it, "version", "")
+                            purl: json_str_or(it, "purl", "")
                             source_url: ""
-                            commit: try { it.str_or("commit", "")? } catch { _ => "" }
-                            hash: try { it.str_or("hash", "")? } catch { _ => "" }
-                            path: try { it.str_or("path", "")? } catch { _ => "" }
-                            declared_caps_known: try { it.bool_or("declared_caps_known", false)? } catch { _ => false }
-                            declared_caps: (try { it.u64_or("declared_caps", 0u64)? } catch { _ => 0u64 }).to_u16()
-                            effective_caps: (try { it.u64_or("effective_caps", 0u64)? } catch { _ => 0u64 }).to_u16()
-                            allow_ffi: try { it.bool_or("allow_ffi", false)? } catch { _ => false }
-                            has_ffi: try { it.bool_or("has_ffi", false)? } catch { _ => false }
-                            uses_unsafe: try { it.bool_or("uses_unsafe", false)? } catch { _ => false }
-                            test_only: try { it.bool_or("test_only", false)? } catch { _ => false }
-                            unpinned: try { it.bool_or("unpinned", false)? } catch { _ => false }
-                            uses_unaudited_crypto: try { it.bool_or("uses_unaudited_crypto", false)? } catch { _ => false }
-                            uses_unaudited_tls: try { it.bool_or("uses_unaudited_tls", false)? } catch { _ => false }
+                            commit: json_str_or(it, "commit", "")
+                            hash: json_str_or(it, "hash", "")
+                            path: json_str_or(it, "path", "")
+                            declared_caps_known: json_bool_or(it, "declared_caps_known", false)
+                            declared_caps: (json_u64_or(it, "declared_caps", 0u64)).to_u16()
+                            effective_caps: (json_u64_or(it, "effective_caps", 0u64)).to_u16()
+                            allow_ffi: json_bool_or(it, "allow_ffi", false)
+                            has_ffi: json_bool_or(it, "has_ffi", false)
+                            uses_unsafe: json_bool_or(it, "uses_unsafe", false)
+                            test_only: json_bool_or(it, "test_only", false)
+                            unpinned: json_bool_or(it, "unpinned", false)
+                            uses_unaudited_crypto: json_bool_or(it, "uses_unaudited_crypto", false)
+                            uses_unaudited_tls: json_bool_or(it, "uses_unaudited_tls", false)
                             deps: deps
-                            grant_chain: try { it.str_or("grant_chain", "")? } catch { _ => "" }
+                            grant_chain: json_str_or(it, "grant_chain", "")
                         })
                         continue(k + 1u64)
                     }
@@ -195,22 +200,22 @@ pub fn parse_snapshot_json(src: str) -> Result<ScanReport, str> {
         .None => {}
     }
 
-    match (try { root.opt_field("binaries")? } catch { _ => .None }) {
+    match (json_opt_field(root, "binaries")) {
         .Some(bc) => {
             let cur = bc
             loop (k: u64 = 0u64) {
                 if k >= 4096u64 { break }
-                match (try { cur.next_elem()? } catch { _ => .None }) {
+                match (json_next_elem(mut cur)) {
                     .Some(it) => {
                         let imps: Vec<str> = []
-                        match (try { it.opt_field("imports")? } catch { _ => .None }) {
+                        match (json_opt_field(it, "imports")) {
                             .Some(ic) => {
                                 let icur = ic
                                 loop (j: u64 = 0u64) {
                                     if j >= 4096u64 { break }
-                                    match (try { icur.next_elem()? } catch { _ => .None }) {
+                                    match (json_next_elem(mut icur)) {
                                         .Some(ie) => {
-                                            imps.push(try { ie.as_str()? } catch { _ => "" })
+                                            imps.push(json_as_str(ie))
                                             continue(j + 1u64)
                                         }
                                         .None => break
@@ -220,21 +225,25 @@ pub fn parse_snapshot_json(src: str) -> Result<ScanReport, str> {
                             .None => {}
                         }
                         binaries.push(BinInfo {
-                            path: try { it.str_or("path", "")? } catch { _ => "" }
-                            format: try { it.str_or("format", "")? } catch { _ => "" }
-                            arch: try { it.str_or("arch", "")? } catch { _ => "" }
-                            sha256: try { it.str_or("sha256", "")? } catch { _ => "" }
-                            size_bytes: try { it.u64_or("size_bytes", 0u64)? } catch { _ => 0u64 }
+                            path: json_str_or(it, "path", "")
+                            format: json_str_or(it, "format", "")
+                            arch: json_str_or(it, "arch", "")
+                            sha256: json_str_or(it, "sha256", "")
+                            size_bytes: json_u64_or(it, "size_bytes", 0u64)
                             imports: imps
                             exports: []
                             rpaths: []
-                            interp: try { it.str_or("interp", "")? } catch { _ => "" }
-                            min_glibc: try { it.str_or("min_glibc", "")? } catch { _ => "" }
-                            isa_note: ""
-                            has_rwx: try { it.bool_or("has_rwx", false)? } catch { _ => false }
+                            interp: json_str_or(it, "interp", "")
+                            soname: json_str_or(it, "soname", "")
+                            min_glibc: json_str_or(it, "min_glibc", "")
+                            isa_note: json_str_or(it, "isa_note", "")
+                            has_rwx: json_bool_or(it, "has_rwx", false)
+                            is_pie: json_bool_or(it, "is_pie", false)
+                            has_nx: json_bool_or(it, "has_nx", false)
+                            has_aslr: json_bool_or(it, "has_aslr", false)
                             has_adhoc_sig: false
-                            is_signed: try { it.bool_or("is_signed", false)? } catch { _ => false }
-                            wasm_import_count: try { it.u64_or("wasm_import_count", 0u64)? } catch { _ => 0u64 }
+                            is_signed: json_bool_or(it, "is_signed", false)
+                            wasm_import_count: json_u64_or(it, "wasm_import_count", 0u64)
                             wasm_max_pages: .None
                             warnings: []
                         })
@@ -247,23 +256,23 @@ pub fn parse_snapshot_json(src: str) -> Result<ScanReport, str> {
         .None => {}
     }
 
-    match (try { root.opt_field("findings")? } catch { _ => .None }) {
+    match (json_opt_field(root, "findings")) {
         .Some(fc) => {
             let cur = fc
             loop (k: u64 = 0u64) {
                 if k >= 16384u64 { break }
-                match (try { cur.next_elem()? } catch { _ => .None }) {
+                match (json_next_elem(mut cur)) {
                     .Some(it) => {
-                        let sev_s = try { it.str_or("severity", "info")? } catch { _ => "info" }
+                        let sev_s = json_str_or(it, "severity", "info")
                         let sev = parse_severity(sev_s) ?? .Info
                         findings.push(Finding {
-                            rule_id: try { it.str_or("rule_id", "")? } catch { _ => "" }
+                            rule_id: json_str_or(it, "rule_id", "")
                             severity: sev
-                            component: try { it.str_or("component", "")? } catch { _ => "" }
-                            file: try { it.str_or("file", "")? } catch { _ => "" }
-                            line: try { it.u64_or("line", 1u64)? } catch { _ => 1u64 }
-                            message: try { it.str_or("message", "")? } catch { _ => "" }
-                            evidence: try { it.str_or("evidence", "")? } catch { _ => "" }
+                            component: json_str_or(it, "component", "")
+                            file: json_str_or(it, "file", "")
+                            line: json_u64_or(it, "line", 1u64)
+                            message: json_str_or(it, "message", "")
+                            evidence: json_str_or(it, "evidence", "")
                         })
                         continue(k + 1u64)
                     }
@@ -319,8 +328,8 @@ pub fn emit_markdown_summary(report: ScanReport) -> str {
 pub fn emit_diff_json(diff: SnapshotDiff, pretty: bool) -> str {
     let out = std.bytes.Bytes.new()
     out.push_byte(123u8)
-    push_kv_str(mut out, "base", diff.base_name.clone(), false)
-    push_kv_str(mut out, "head", diff.head_name.clone(), true)
+    push_kv_str(mut out, "base", diff.base_name, false)
+    push_kv_str(mut out, "head", diff.head_name, true)
     push_kv_u64(mut out, "net_new_caps_count", diff.net_new_caps_count, true)
     push_kv_key(mut out, "added_deps", true)
     push_str_array(mut out, diff.added_deps.view_of())
@@ -379,7 +388,7 @@ pub fn emit_mermaid(report: ScanReport) -> str {
     let out = std.bytes.Bytes.new()
     out.push_str("flowchart LR\n")
     for node in report.nodes {
-        let id = safe_id(node.name.clone())
+        let id = safe_id(node.name)
         let caps = cap_summary(node.effective_caps)
         let tag = if node.uses_unaudited_tls { " [UNAUDITED TLS]" }
             else if node.uses_unaudited_crypto { " [UNAUDITED CRYPTO]" }
@@ -398,7 +407,7 @@ pub fn emit_dot(report: ScanReport) -> str {
     let out = std.bytes.Bytes.new()
     out.push_str("digraph blood_sbom {\n  rankdir=LR;\n")
     for node in report.nodes {
-        let id = safe_id(node.name.clone())
+        let id = safe_id(node.name)
         let caps = cap_summary(node.effective_caps)
         let color = if node.uses_unaudited_tls || node.allow_ffi { "red" }
             else if node.uses_unaudited_crypto || node.has_ffi { "orange" }

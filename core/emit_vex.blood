@@ -8,7 +8,7 @@ pub fn emit_openvex(report: ScanReport, pretty: bool) -> str {
     out.push_byte(123u8)
     push_kv_str(mut out, "@context", "https://openvex.dev/ns/v0.2.0", false)
     push_kv_str(mut out, "@id", "https://h4-labs.github.io/blood-sbom/vex/${safe_id(report.root_name)}-$short", true)
-    push_kv_str(mut out, "author", "blood-sbom 0.1.0", true)
+    push_kv_str(mut out, "author", "blood-sbom 0.2.0", true)
     push_kv_str(mut out, "role", "Automated supply-chain analyzer (no network, deterministic)", true)
     push_kv_u64(mut out, "version", 1u64, true)
 
@@ -20,19 +20,19 @@ pub fn emit_openvex(report: ScanReport, pretty: bool) -> str {
         out.push_byte(123u8)
         push_kv_key(mut out, "vulnerability", false)
         out.push_byte(123u8)
-        push_kv_str(mut out, "name", v.advisory_id.clone(), false)
-        push_kv_str(mut out, "description", v.summary.clone(), true)
+        push_kv_str(mut out, "name", v.advisory_id, false)
+        push_kv_str(mut out, "description", v.summary, true)
         out.push_byte(125u8)
         push_kv_key(mut out, "products", true)
         out.push_str("[{")
-        push_kv_str(mut out, "@id", v.product_ref.clone(), false)
+        push_kv_str(mut out, "@id", v.product_ref, false)
         out.push_str("}]")
-        push_kv_str(mut out, "status", v.status.clone(), true)
+        push_kv_str(mut out, "status", v.status, true)
         if v.justification.len() > 0u64 {
-            push_kv_str(mut out, "justification", v.justification.clone(), true)
+            push_kv_str(mut out, "justification", v.justification, true)
         }
         if v.impact_statement.len() > 0u64 {
-            push_kv_str(mut out, "impact_statement", v.impact_statement.clone(), true)
+            push_kv_str(mut out, "impact_statement", v.impact_statement, true)
         }
         if v.status == "affected" && v.fixed_version.len() > 0u64 {
             push_kv_str(mut out, "action_statement", "Upgrade to Blood/package version ${v.fixed_version} or newer.", true)

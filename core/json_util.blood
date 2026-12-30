@@ -19,7 +19,7 @@ pub fn push_kv_u64(mut out: std.bytes.Bytes, key: str, val: u64, comma: bool) {
     out.push_u64(val)
 }
 
-pub fn push_kv_bool(mut out: std.bytes.Bytes, key: str, val: bool, comma: bool) {
+pub fn push_kv_bool(mut out: std.bytes.Bytes, key: str, val: bool, comma: bool = true) {
     if comma { out.push_byte(44u8) }
     push_json_str(mut out, key)
     out.push_byte(58u8)
@@ -147,4 +147,36 @@ pub fn maybe_pretty(raw: str, pretty: bool) -> str {
     }
     let opts = std.json.PrettyOptions { indent: 2u64, max_output: 33554432u64 }
     std.json.format_pretty_with(raw, opts) ?? raw
+}
+
+pub fn json_opt_field(c: std.json.Cursor, key: str) -> Option<std.json.Cursor> {
+    try { c.opt_field(key)? } catch { std.json.Bad { .. } => .None }
+}
+
+pub fn json_str_or(c: std.json.Cursor, key: str, fb: str) -> str {
+    try { c.str_or(key, fb)? } catch { std.json.Bad { .. } => fb.clone() }
+}
+
+pub fn json_bool_or(c: std.json.Cursor, key: str, fb: bool) -> bool {
+    try { c.bool_or(key, fb)? } catch { std.json.Bad { .. } => fb }
+}
+
+pub fn json_u64_or(c: std.json.Cursor, key: str, fb: u64) -> u64 {
+    try { c.u64_or(key, fb)? } catch { std.json.Bad { .. } => fb }
+}
+
+pub fn json_as_str(c: std.json.Cursor) -> str {
+    let opt: Option<str> = try { .Some(c.as_str()?) } catch { std.json.Bad { .. } => .None }
+    match opt {
+        .Some(s) => s
+        .None => ""
+    }
+}
+
+pub fn json_next_elem(mut c: std.json.Cursor) -> Option<std.json.Cursor> {
+    try { c.next_elem()? } catch { std.json.Bad { .. } => .None }
+}
+
+pub fn json_next_field(mut c: std.json.Cursor) -> Option<std.json.Field> {
+    try { c.next_field()? } catch { std.json.Bad { .. } => .None }
 }

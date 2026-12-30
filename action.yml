@@ -1,0 +1,134 @@
+name: "blood-sbom"
+description: "Generate CycloneDX 1.6 / SPDX 3.0.1 / OpenVEX v0.2.0 / SARIF 2.1.0 SBOMs and enforce capability, FFI, and unaudited crypto/TLS gates for Blood projects."
+author: "h4-labs"
+branding:
+  icon: "shield"
+  color: "red"
+
+inputs:
+  path:
+    description: "Directory or file to scan"
+    required: false
+    default: "."
+  version:
+    description: "blood-sbom release tag to download (SHA-256 verified)"
+    required: false
+    default: "v0.2.0"
+  format:
+    description: "Output format: cdx|spdx|vex|sarif|json|md|mermaid|dot"
+    required: false
+    default: "cdx"
+  output:
+    description: "Output file path"
+    required: false
+    default: "blood-sbom.cdx.json"
+  advisories:
+    description: "Optional path to blood-advisories.json or OSV v1.6 JSON"
+    required: false
+    default: ""
+  fail-on:
+    description: "Optional severity gate: info|low|medium|high|critical"
+    required: false
+    default: ""
+  deny-unaudited-tls:
+    description: "Fail gate if non-test dependencies or code use unaudited Blood TLS"
+    required: false
+    default: "false"
+  deny-unaudited-crypto:
+    description: "Fail gate if non-test dependencies or code use unaudited Blood crypto"
+    required: false
+    default: "false"
+  deny-ffi:
+    description: "Fail gate if non-test dependencies declare or grant FFI"
+    required: false
+    default: "false"
+  deny-wasm-imports:
+    description: "Fail gate if any .wasm binary declares host imports"
+    required: false
+    default: "false"
+  no-source-scan:
+    description: "Skip scanning .blood source files (manifests, lockfiles, and binaries only)"
+    required: false
+    default: "false"
+  write-step-summary:
+    description: "Write Markdown summary to GITHUB_STEP_SUMMARY"
+    required: false
+    default: "true"
+
+outputs:
+  report-path:
+    description: "Path to generated SBOM/report file"
+    value: ${{ steps.run-scan.outputs.report_path }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Install blood-sbom (SHA-256 verified)
+      shell: bash
+      env:
+        VER: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        OS=$(uname -s)
+        ARCH=$(uname -m)
+        case "$OS/$ARCH" in
+          Linux/x86_64)  TARGET="linux-x86_64" ;;
+          Linux/aarch64) TARGET="linux-arm64" ;;
+          Darwin/arm64)  TARGET="macos-arm64" ;;
+          *) echo "blood-sbom: unsupported runner $OS/$ARCH" >&2; exit 1 ;;
+        esac
+        ARCHIVE="blood-sbom-${VER}-${TARGET}.tar.gz"
+        BASE="https://github.com/h4-labs/blood-sbom/releases/download/${VER}"
+        TMP=$(mktemp -d)
+        curl -fsSL "$BASE/$ARCHIVE" -o "$TMP/$ARCHIVE"
+        curl -fsSL "$BASE/SHA256SUMS.txt" -o "$TMP/SHA256SUMS.txt"
+        (
+          cd "$TMP"
+          grep "  ${ARCHIVE}\$" SHA256SUMS.txt > check.sha256
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum -c check.sha256
+          else
+            shasum -a 256 -c check.sha256
+          fi
+          tar -xzf "$ARCHIVE"
+        )
+        install -m 0755 "$TMP/blood-sbom" "$HOME/.local/bin/blood-sbom" 2>/dev/null || {
+          mkdir -p "$HOME/.local/bin"
+          install -m 0755 "$TMP/blood-sbom" "$HOME/.local/bin/blood-sbom"
+        }
+        rm -rf "$TMP"
+        echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+    - id: run-scan
+      name: Run blood-sbom
+      shell: bash
+      env:
+        SCAN_PATH: ${{ inputs.path }}
+        SCAN_FMT: ${{ inputs.format }}
+        SCAN_OUT: ${{ inputs.output }}
+        SCAN_ADV: ${{ inputs.advisories }}
+        FAIL_ON: ${{ inputs.fail-on }}
+        DENY_TLS: ${{ inputs.deny-unaudited-tls }}
+        DENY_CRYPTO: ${{ inputs.deny-unaudited-crypto }}
+        DENY_FFI: ${{ inputs.deny-ffi }}
+        DENY_WASM: ${{ inputs.deny-wasm-imports }}
+        NO_SRC: ${{ inputs.no-source-scan }}
+        WRITE_SUMMARY: ${{ inputs.write-step-summary }}
+      run: |
+        set -euo pipefail
+        ARGS=(scan "$SCAN_PATH" --format "$SCAN_FMT" -o "$SCAN_OUT")
+        [ -n "$SCAN_ADV" ] && ARGS+=(--advisories "$SCAN_ADV")
+        [ -n "$FAIL_ON" ] && ARGS+=(--fail-on "$FAIL_ON")
+        [ "$DENY_TLS" = "true" ] && ARGS+=(--deny-unaudited-tls)
+        [ "$DENY_CRYPTO" = "true" ] && ARGS+=(--deny-unaudited-crypto)
+        [ "$DENY_FFI" = "true" ] && ARGS+=(--deny-ffi)
+        [ "$DENY_WASM" = "true" ] && ARGS+=(--deny-wasm-imports)
+        [ "$NO_SRC" = "true" ] && ARGS+=(--no-source-scan)
+        echo "report_path=$SCAN_OUT" >> "$GITHUB_OUTPUT"
+        if [ "$WRITE_SUMMARY" = "true" ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+          SUM_ARGS=(scan "$SCAN_PATH" --format md)
+          [ -n "$SCAN_ADV" ] && SUM_ARGS+=(--advisories "$SCAN_ADV")
+          [ "$NO_SRC" = "true" ] && SUM_ARGS+=(--no-source-scan)
+          "$HOME/.local/bin/blood-sbom" "${SUM_ARGS[@]}" >> "$GITHUB_STEP_SUMMARY" || true
+        fi
+        "$HOME/.local/bin/blood-sbom" "${ARGS[@]}"

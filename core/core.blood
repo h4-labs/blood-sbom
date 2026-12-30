@@ -1,6 +1,6 @@
 // Unified pure-Blood public facade for blood-sbom (caps: [], deps: []).
 
-pub const VERSION: str = "0.1.0"
+pub const VERSION: str = "0.2.0"
 
 /// Renders a ScanReport in the requested format:
 /// "cdx" | "cyclonedx" | "spdx" | "vex" | "openvex" | "sarif" | "json" | "md" | "mermaid" | "dot"
@@ -21,17 +21,18 @@ pub fn render_report(report: ScanReport, fmt: str, pretty: bool) -> Result<str, 
     }
 }
 
+pub struct GatePolicy {
+    pub fail_on: Option<Severity>
+    pub deny_unaudited_tls: bool
+    pub deny_unaudited_crypto: bool
+    pub deny_ffi: bool
+    pub deny_wasm_imports: bool
+}
+
 /// Evaluates policy gates against a ScanReport. Returns list of failure reasons (empty = pass).
-pub fn evaluate_gate(
-    report: ScanReport,
-    fail_on: Option<Severity>,
-    deny_unaudited_tls: bool,
-    deny_unaudited_crypto: bool,
-    deny_ffi: bool,
-    deny_wasm_imports: bool,
-) -> Vec<str> {
+pub fn evaluate_gate(report: ScanReport, policy: GatePolicy) -> Vec<str> {
     let reasons: Vec<str> = []
-    match fail_on {
+    match policy.fail_on {
         .Some(thresh) => {
             let need = severity_rank(thresh)
             for f in report.findings {
@@ -42,28 +43,28 @@ pub fn evaluate_gate(
         }
         .None => {}
     }
-    if deny_unaudited_tls {
+    if policy.deny_unaudited_tls {
         for n in report.nodes {
             if !n.test_only && n.uses_unaudited_tls {
                 reasons.push("deny-unaudited-tls: ${n.name}")
             }
         }
     }
-    if deny_unaudited_crypto {
+    if policy.deny_unaudited_crypto {
         for n in report.nodes {
             if !n.test_only && n.uses_unaudited_crypto {
                 reasons.push("deny-unaudited-crypto: ${n.name}")
             }
         }
     }
-    if deny_ffi {
+    if policy.deny_ffi {
         for n in report.nodes {
             if !n.test_only && (n.allow_ffi || n.has_ffi) {
                 reasons.push("deny-ffi: ${n.name}")
             }
         }
     }
-    if deny_wasm_imports {
+    if policy.deny_wasm_imports {
         for b in report.binaries {
             if b.format == "wasm32" && b.wasm_import_count > 0u64 {
                 reasons.push("deny-wasm-imports: ${b.path} (${b.wasm_import_count} imports)")
@@ -76,7 +77,7 @@ pub fn evaluate_gate(
 /// Scans a single in-memory file payload (auto-detected by filename or magic bytes) and returns JSON.
 /// Designed for zero-import WebAssembly browser execution.
 pub fn scan_single_bytes(bytes: [u8], filename: str, fmt: str) -> str {
-    let bundle = empty_bundle(filename.clone())
+    let bundle = empty_bundle(filename)
     let is_bin = filename.ends_with(".wasm")
         || filename.ends_with(".so")
         || filename.ends_with(".dylib")
@@ -87,7 +88,7 @@ pub fn scan_single_bytes(bytes: [u8], filename: str, fmt: str) -> str {
         || (bytes.len() >= 2u64 && bytes[0] == 77u8 && bytes[1] == 90u8)
 
     if is_bin {
-        let bi = inspect_binary(bytes, filename.clone())
+        let bi = inspect_binary(bytes, filename)
         bundle.binaries.push(bi)
         bundle.files_scanned = 1u64
         bundle.bytes_scanned = bytes.len()
@@ -99,12 +100,12 @@ pub fn scan_single_bytes(bytes: [u8], filename: str, fmt: str) -> str {
             let lds = parse_package_lock(txt)
             for ld in lds { bundle.locked_deps.push(ld.clone()) }
         } else if filename.ends_with("thorn.lock") {
-            match parse_thorn_lock(txt, filename.clone()) {
+            match parse_thorn_lock(txt, filename) {
                 .Ok(tl) => bundle.thorn_locks.push(tl)
                 .Err(e) => bundle.parse_warnings.push(e)
             }
         } else if filename.ends_with("workspace.blood") || txt.contains("Workspace {") {
-            match parse_workspace_manifest(txt, filename.clone()) {
+            match parse_workspace_manifest(txt, filename) {
                 .Some(ws) => {
                     bundle.toolchain = ws.toolchain.clone()
                     bundle.workspace = .Some(ws)
@@ -112,7 +113,7 @@ pub fn scan_single_bytes(bytes: [u8], filename: str, fmt: str) -> str {
                 .None => bundle.parse_warnings.push("failed to parse workspace manifest")
             }
         } else if filename.ends_with("package.blood") || txt.contains("Package {") {
-            match parse_package_manifest(txt, filename.clone()) {
+            match parse_package_manifest(txt, filename) {
                 .Some(pm) => {
                     bundle.root_name = pm.name.clone()
                     if pm.version.len() > 0u64 { bundle.root_version = pm.version.clone() }
@@ -122,7 +123,7 @@ pub fn scan_single_bytes(bytes: [u8], filename: str, fmt: str) -> str {
                 .None => bundle.parse_warnings.push("failed to parse package manifest")
             }
         } else if filename.ends_with(".blood") {
-            let hits = scan_blood_source(txt, filename.clone())
+            let hits = scan_blood_source(txt, filename)
             for h in hits { bundle.unaudited_hits.push(h.clone()) }
         } else {
             bundle.parse_warnings.push("unrecognized input file type")

@@ -55,15 +55,15 @@ pub fn emit_cyclonedx(report: ScanReport, pretty: bool) -> str {
     out.push_str("{\"components\":[{")
     push_kv_str(mut out, "type", "application", false)
     push_kv_str(mut out, "name", "blood-sbom", true)
-    push_kv_str(mut out, "version", "0.1.0", true)
+    push_kv_str(mut out, "version", "0.2.0", true)
     out.push_str("}]}")
 
     push_kv_key(mut out, "component", true)
     out.push_byte(123u8)
     push_kv_str(mut out, "type", "application", false)
-    push_kv_str(mut out, "bom-ref", root_ref.clone(), true)
-    push_kv_str(mut out, "name", report.root_name.clone(), true)
-    push_kv_str(mut out, "version", report.root_version.clone(), true)
+    push_kv_str(mut out, "bom-ref", root_ref, true)
+    push_kv_str(mut out, "name", report.root_name, true)
+    push_kv_str(mut out, "version", report.root_version, true)
     push_kv_key(mut out, "properties", true)
     out.push_byte(91u8)
     push_prop(mut out, "blood:toolchain", if report.toolchain.len() > 0u64 { report.toolchain.clone() } else { "unpinned" }, false)
@@ -84,9 +84,9 @@ pub fn emit_cyclonedx(report: ScanReport, pretty: bool) -> str {
         out.push_byte(123u8)
         push_kv_str(mut out, "type", "library", false)
         push_kv_str(mut out, "bom-ref", bref, true)
-        push_kv_str(mut out, "name", node.name.clone(), true)
-        push_kv_str(mut out, "version", node.version.clone(), true)
-        push_kv_str(mut out, "purl", node.purl.clone(), true)
+        push_kv_str(mut out, "name", node.name, true)
+        push_kv_str(mut out, "version", node.version, true)
+        push_kv_str(mut out, "purl", node.purl, true)
         if node.test_only {
             push_kv_str(mut out, "scope", "excluded", true)
         } else {
@@ -94,11 +94,11 @@ pub fn emit_cyclonedx(report: ScanReport, pretty: bool) -> str {
         }
         if node.hash.len() > 0u64 {
             push_kv_key(mut out, "hashes", true)
-            emit_hash_entry(mut out, node.hash.clone())
+            emit_hash_entry(mut out, node.hash)
         }
         push_kv_key(mut out, "properties", true)
         out.push_byte(91u8)
-        push_prop(mut out, "blood:kind", node.kind.clone(), false)
+        push_prop(mut out, "blood:kind", node.kind, false)
         push_prop(mut out, "blood:declared_caps", if node.declared_caps_known { cap_summary(node.declared_caps) } else { "undeclared" }, true)
         push_prop(mut out, "blood:effective_caps", cap_summary(node.effective_caps), true)
         push_prop(mut out, "blood:allow_ffi", if node.allow_ffi { "true" } else { "false" }, true)
@@ -107,10 +107,10 @@ pub fn emit_cyclonedx(report: ScanReport, pretty: bool) -> str {
         push_prop(mut out, "blood:unaudited_crypto", if node.uses_unaudited_crypto { "true" } else { "false" }, true)
         push_prop(mut out, "blood:unaudited_tls", if node.uses_unaudited_tls { "true" } else { "false" }, true)
         if node.grant_chain.len() > 0u64 {
-            push_prop(mut out, "blood:grant_chain", node.grant_chain.clone(), true)
+            push_prop(mut out, "blood:grant_chain", node.grant_chain, true)
         }
         if node.commit.len() > 0u64 {
-            push_prop(mut out, "blood:commit", node.commit.clone(), true)
+            push_prop(mut out, "blood:commit", node.commit, true)
         }
         out.push_byte(93u8)
         out.push_byte(125u8)
@@ -122,15 +122,15 @@ pub fn emit_cyclonedx(report: ScanReport, pretty: bool) -> str {
         out.push_byte(123u8)
         push_kv_str(mut out, "type", "application", false)
         push_kv_str(mut out, "bom-ref", bref, true)
-        push_kv_str(mut out, "name", tp.name.clone(), true)
-        push_kv_str(mut out, "version", tp.version.clone(), true)
+        push_kv_str(mut out, "name", tp.name, true)
+        push_kv_str(mut out, "version", tp.version, true)
         push_kv_str(mut out, "purl", "pkg:generic/thorn-${purl_escape(tp.name)}@${tp.version}", true)
         push_kv_key(mut out, "properties", true)
         out.push_byte(91u8)
         push_prop(mut out, "blood:kind", "thorn-package", false)
-        push_prop(mut out, "thorn:recipe", tp.recipe.clone(), true)
-        push_prop(mut out, "thorn:revision", tp.revision.clone(), true)
-        push_prop(mut out, "thorn:bundle", tp.bundle.clone(), true)
+        push_prop(mut out, "thorn:recipe", tp.recipe, true)
+        push_prop(mut out, "thorn:revision", tp.revision, true)
+        push_prop(mut out, "thorn:bundle", tp.bundle, true)
         out.push_byte(93u8)
         out.push_byte(125u8)
     }
@@ -141,22 +141,31 @@ pub fn emit_cyclonedx(report: ScanReport, pretty: bool) -> str {
         out.push_byte(123u8)
         push_kv_str(mut out, "type", "file", false)
         push_kv_str(mut out, "bom-ref", bref, true)
-        push_kv_str(mut out, "name", bi.path.clone(), true)
+        push_kv_str(mut out, "name", bi.path, true)
         if bi.sha256.len() == 64u64 {
             push_kv_key(mut out, "hashes", true)
-            emit_hash_entry(mut out, bi.sha256.clone())
+            emit_hash_entry(mut out, bi.sha256)
         }
         push_kv_key(mut out, "properties", true)
         out.push_byte(91u8)
-        push_prop(mut out, "binary:format", bi.format.clone(), false)
-        push_prop(mut out, "binary:arch", bi.arch.clone(), true)
+        push_prop(mut out, "binary:format", bi.format, false)
+        push_prop(mut out, "binary:arch", bi.arch, true)
         push_prop(mut out, "binary:rwx", if bi.has_rwx { "true" } else { "false" }, true)
+        push_prop(mut out, "binary:pie", if bi.is_pie { "true" } else { "false" }, true)
+        push_prop(mut out, "binary:nx", if bi.has_nx { "true" } else { "false" }, true)
+        push_prop(mut out, "binary:aslr", if bi.has_aslr { "true" } else { "false" }, true)
         push_prop(mut out, "binary:imports", std.text.join(bi.imports, ","), true)
+        if bi.soname.len() > 0u64 {
+            push_prop(mut out, "binary:soname", bi.soname, true)
+        }
+        if bi.isa_note.len() > 0u64 {
+            push_prop(mut out, "binary:isa", bi.isa_note, true)
+        }
         if bi.format == "wasm32" {
             push_prop(mut out, "wasm:import_count", "${bi.wasm_import_count}", true)
         }
         if bi.min_glibc.len() > 0u64 {
-            push_prop(mut out, "binary:min_glibc", bi.min_glibc.clone(), true)
+            push_prop(mut out, "binary:min_glibc", bi.min_glibc, true)
         }
         out.push_byte(93u8)
         out.push_byte(125u8)
@@ -205,20 +214,20 @@ pub fn emit_cyclonedx(report: ScanReport, pretty: bool) -> str {
                 _ => "in_triage"
             }
             out.push_byte(123u8)
-            push_kv_str(mut out, "id", v.advisory_id.clone(), false)
-            push_kv_str(mut out, "description", v.summary.clone(), true)
+            push_kv_str(mut out, "id", v.advisory_id, false)
+            push_kv_str(mut out, "description", v.summary, true)
             push_kv_key(mut out, "source", true)
             out.push_byte(123u8)
-            push_kv_str(mut out, "name", v.source.clone(), false)
+            push_kv_str(mut out, "name", v.source, false)
             out.push_byte(125u8)
             push_kv_key(mut out, "analysis", true)
             out.push_byte(123u8)
             push_kv_str(mut out, "state", state, false)
-            push_kv_str(mut out, "detail", v.impact_statement.clone(), true)
+            push_kv_str(mut out, "detail", v.impact_statement, true)
             out.push_byte(125u8)
             push_kv_key(mut out, "affects", true)
             out.push_str("[{")
-            push_kv_str(mut out, "ref", v.product_ref.clone(), false)
+            push_kv_str(mut out, "ref", v.product_ref, false)
             out.push_str("}]")
             out.push_byte(125u8)
         }

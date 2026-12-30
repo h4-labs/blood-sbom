@@ -1,0 +1,25 @@
+{
+  "vulns": [
+    {
+      "id": "OSV-2026-0042",
+      "summary": "Example OSV v1.6 advisory for http package fixture",
+      "affected": [
+        {
+          "package": {
+            "name": "http",
+            "ecosystem": "Blood"
+          },
+          "ranges": [
+            {
+              "type": "SEMVER",
+              "events": [
+                { "introduced": "0.0.1" },
+                { "fixed": "0.2.0" }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

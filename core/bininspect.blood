@@ -1,5 +1,6 @@
 // Pure-Blood, bounds-checked, zero-panic binary inspector (caps: []).
-// Inspects ELF64, Mach-O 64, PE32/PE32+, and WebAssembly v1 modules.
+// Inspects ELF64, Mach-O 64, PE32/PE32+, and WebAssembly v1 modules, including
+// hardening indicators (PIE/ASLR, NX/DEP, RWX, RPATH/RUNPATH, x86-64 ISA notes).
 
 pub const MAX_BIN_ENTRIES: u64 = 4096u64
 
@@ -58,10 +59,7 @@ fn rd_cstr(b: [u8], off: u64, max_len: u64) -> str {
 }
 
 fn rd_uleb128(b: [u8], pos: u64) -> Option<(u64, u64)> {
-    let result: u64 = 0u64
-    let shift: u64 = 0u64
-    let i: u64 = pos
-    loop (result = 0u64, shift = 0u64, i = pos) {
+    loop (result: u64 = 0u64, shift: u64 = 0u64, i: u64 = pos) {
         if i >= b.len() || shift >= 64u64 { return .None }
         let byte = b[i]
         let payload = (byte & 0x7fu8).to_u64()
@@ -83,15 +81,60 @@ fn push_unique(mut xs: Vec<str>, val: str) {
     xs.push(val.clone())
 }
 
+fn parse_gnu_isa_note(b: [u8], off: u64, sz: u64, le: bool) -> str {
+    if off >= b.len() || sz < 16u64 || sz > 65536u64 { return "" }
+    let end = if off + sz < b.len() { off + sz } else { b.len() }
+    let p: u64 = off
+    while (p + 12u64 <= end) {
+        let namesz = (if le { rd_u32_le(b, p) ?? 0u32 } else { rd_u32_be(b, p) ?? 0u32 }).to_u64()
+        let descsz = (if le { rd_u32_le(b, p + 4u64) ?? 0u32 } else { rd_u32_be(b, p + 4u64) ?? 0u32 }).to_u64()
+        let ntype = if le { rd_u32_le(b, p + 8u64) ?? 0u32 } else { rd_u32_be(b, p + 8u64) ?? 0u32 }
+        let name_off = p + 12u64
+        let name_pad = (namesz + 3u64) & (0xfffffffffffffffcu64)
+        let desc_off = name_off + name_pad
+        let desc_pad = (descsz + 3u64) & (0xfffffffffffffffcu64)
+        if desc_off > end || desc_pad > end - desc_off { break }
+        if ntype == 5u32 && namesz >= 3u64 { // NT_GNU_PROPERTY_TYPE_0
+            let nm = rd_cstr(b, name_off, namesz)
+            if nm == "GNU" {
+                let dp: u64 = desc_off
+                let dend = desc_off + descsz
+                while (dp + 8u64 <= dend) {
+                    let pr_type = if le { rd_u32_le(b, dp) ?? 0u32 } else { rd_u32_be(b, dp) ?? 0u32 }
+                    let pr_sz = (if le { rd_u32_le(b, dp + 4u64) ?? 0u32 } else { rd_u32_be(b, dp + 4u64) ?? 0u32 }).to_u64()
+                    let val_off = dp + 8u64
+                    let val_pad = (pr_sz + 7u64) & (0xfffffffffffffff8u64)
+                    if val_off > dend || val_pad > dend - val_off { break }
+                    if pr_type == 0xc0008002u32 && pr_sz >= 4u64 { // GNU_PROPERTY_X86_ISA_1_NEEDED
+                        let bits = if le { rd_u32_le(b, val_off) ?? 0u32 } else { rd_u32_be(b, val_off) ?? 0u32 }
+                        if (bits & 8u32) != 0u32 { return "x86-64-v4" }
+                        if (bits & 4u32) != 0u32 { return "x86-64-v3" }
+                        if (bits & 2u32) != 0u32 { return "x86-64-v2" }
+                        if (bits & 1u32) != 0u32 { return "x86-64-baseline" }
+                    }
+                    dp = val_off + val_pad
+                }
+            }
+        }
+        p = desc_off + desc_pad
+    }
+    ""
+}
+
 /// Inspects an ELF64 binary (little or big endian).
 fn inspect_elf64(b: [u8], path: str, sha: str) -> BinInfo {
     let imports: Vec<str> = []
-    let exports: Vec<str> = []
     let rpaths: Vec<str> = []
     let warnings: Vec<str> = []
     let interp = ""
+    let soname = ""
+    let isa_note = ""
     let has_rwx = false
+    let has_gnu_stack = false
+    let has_nx = false
     let le = b.len() > 5u64 && b[5] == 1u8
+    let e_type = if le { rd_u16_le(b, 16u64) ?? 0u16 } else { rd_u16_be(b, 16u64) ?? 0u16 }
+    let is_pie = e_type == 3u16 // ET_DYN
     let e_machine = if le { rd_u16_le(b, 18u64) ?? 0u16 } else { rd_u16_be(b, 18u64) ?? 0u16 }
     let arch = match e_machine {
         62u16 => "x86_64"
@@ -107,7 +150,6 @@ fn inspect_elf64(b: [u8], path: str, sha: str) -> BinInfo {
     let e_shentsize = (if le { rd_u16_le(b, 58u64) ?? 0u16 } else { rd_u16_be(b, 58u64) ?? 0u16 }).to_u64()
     let e_shnum = (if le { rd_u16_le(b, 60u64) ?? 0u16 } else { rd_u16_be(b, 60u64) ?? 0u16 }).to_u64()
 
-    // Collect PT_LOAD segments for VA->offset translation, PT_INTERP, PT_DYNAMIC, and RWX check
     let seg_vaddr: Vec<u64> = []
     let seg_off: Vec<u64> = []
     let seg_filesz: Vec<u64> = []
@@ -137,18 +179,31 @@ fn inspect_elf64(b: [u8], path: str, sha: str) -> BinInfo {
             } else if p_type == 2u32 { // PT_DYNAMIC
                 dyn_off = p_offset
                 dyn_sz = p_filesz
+            } else if p_type == 4u32 && isa_note.len() == 0u64 { // PT_NOTE
+                let found = parse_gnu_isa_note(b, p_offset, p_filesz, le)
+                if found.len() > 0u64 { isa_note = found }
             } else if p_type == 0x6474e551u32 { // PT_GNU_STACK
+                has_gnu_stack = true
                 if (p_flags & 1u32) != 0u32 {
                     has_rwx = true
-                    warnings.push("ELF PT_GNU_STACK is executable")
+                    has_nx = false
+                    warnings.push("ELF PT_GNU_STACK is executable (NX disabled)")
+                } else {
+                    has_nx = true
                 }
             }
         }
     }
+    if e_type == 2u16 && e_phnum > 0u64 {
+        warnings.push("ELF executable is not PIE (ET_EXEC)")
+    }
+    if !has_gnu_stack && e_phnum > 0u64 {
+        warnings.push("ELF missing PT_GNU_STACK header (NX state indeterminate)")
+    }
 
-    // Parse DT_NEEDED, DT_RPATH, DT_RUNPATH, DT_SONAME
     if dyn_off > 0u64 && dyn_sz >= 16u64 && dyn_off < b.len() {
         let strtab_va: u64 = 0u64
+        let soname_off: Option<u64> = .None
         let needed_offs: Vec<u64> = []
         let rpath_offs: Vec<u64> = []
         let max_dyn = dyn_sz / 16u64
@@ -158,28 +213,28 @@ fn inspect_elf64(b: [u8], path: str, sha: str) -> BinInfo {
             if eoff + 16u64 > b.len() { break }
             let tag = if le { rd_u64_le(b, eoff) ?? 0u64 } else { rd_u64_be(b, eoff) ?? 0u64 }
             let val = if le { rd_u64_le(b, eoff + 8u64) ?? 0u64 } else { rd_u64_be(b, eoff + 8u64) ?? 0u64 }
-            if tag == 0u64 { break } // DT_NULL
-            if tag == 1u64 { needed_offs.push(val) } // DT_NEEDED
-            else if tag == 5u64 { strtab_va = val } // DT_STRTAB
-            else if tag == 14u64 { // DT_SONAME
-                // resolved below
-            }
-            else if tag == 15u64 || tag == 29u64 { rpath_offs.push(val) } // DT_RPATH / DT_RUNPATH
+            if tag == 0u64 { break }
+            if tag == 1u64 { needed_offs.push(val) }
+            else if tag == 5u64 { strtab_va = val }
+            else if tag == 14u64 { soname_off = .Some(val) }
+            else if tag == 15u64 || tag == 29u64 { rpath_offs.push(val) }
         }
-        // Translate strtab_va via PT_LOAD
         let strtab_off: u64 = 0u64
-        let strtab_found = false
-        for si in 0..seg_vaddr.len() {
+        let strtab_found = for si in 0..seg_vaddr.len() {
             if strtab_va >= seg_vaddr[si] && strtab_va < seg_vaddr[si] + seg_filesz[si] {
                 strtab_off = seg_off[si] + (strtab_va - seg_vaddr[si])
-                strtab_found = true
-                break
+                break true
             }
+        } else {
+            false
         }
         if strtab_found && strtab_off < b.len() {
+            match soname_off {
+                .Some(soff) => soname = rd_cstr(b, strtab_off + soff, 256u64)
+                .None => {}
+            }
             for noff in needed_offs {
-                let s = rd_cstr(b, strtab_off + noff, 256u64)
-                push_unique(mut imports, s)
+                push_unique(mut imports, rd_cstr(b, strtab_off + noff, 256u64))
             }
             for roff in rpath_offs {
                 let s = rd_cstr(b, strtab_off + roff, 512u64)
@@ -191,7 +246,6 @@ fn inspect_elf64(b: [u8], path: str, sha: str) -> BinInfo {
         }
     }
 
-    // Check section headers for .dynstr fallback GLIBC version hints (best-effort, bounded)
     let min_glibc = ""
     let sh_limit = if e_shnum < 256u64 { e_shnum } else { 256u64 }
     if e_shentsize >= 64u64 && e_shoff > 0u64 {
@@ -199,29 +253,31 @@ fn inspect_elf64(b: [u8], path: str, sha: str) -> BinInfo {
             let soff = e_shoff + i * e_shentsize
             if soff + 64u64 > b.len() { break }
             let sh_type = if le { rd_u32_le(b, soff + 4u64) ?? 0u32 } else { rd_u32_be(b, soff + 4u64) ?? 0u32 }
-            if sh_type == 3u32 { // SHT_STRTAB
-                let data_off = if le { rd_u64_le(b, soff + 24u64) ?? 0u64 } else { rd_u64_be(b, soff + 24u64) ?? 0u64 }
-                let data_sz = if le { rd_u64_le(b, soff + 32u64) ?? 0u64 } else { rd_u64_be(b, soff + 32u64) ?? 0u64 }
-                if data_off < b.len() && data_sz > 6u64 && data_sz <= 1048576u64 {
-                    let end = if data_off + data_sz < b.len() { data_off + data_sz } else { b.len() }
-                    let p: u64 = data_off
-                    while (p < end) {
-                        let s = rd_cstr(b, p, 128u64)
-                        if s.starts_with("GLIBC_") && s.len() > 6u64 {
-                            let ver = s[6..s.len()].clone()
-                            if min_glibc.len() == 0u64 {
-                                min_glibc = ver
-                            } else {
-                                match (parse_semver(ver.clone()), parse_semver(min_glibc.clone())) {
-                                    (.Some(a), .Some(c)) => {
-                                        if cmp_semver(a, c) > 0i64 { min_glibc = ver }
-                                    }
-                                    _ => {}
+            let data_off = if le { rd_u64_le(b, soff + 24u64) ?? 0u64 } else { rd_u64_be(b, soff + 24u64) ?? 0u64 }
+            let data_sz = if le { rd_u64_le(b, soff + 32u64) ?? 0u64 } else { rd_u64_be(b, soff + 32u64) ?? 0u64 }
+            if sh_type == 7u32 && isa_note.len() == 0u64 { // SHT_NOTE
+                let found = parse_gnu_isa_note(b, data_off, data_sz, le)
+                if found.len() > 0u64 { isa_note = found }
+            }
+            if sh_type == 3u32 && data_off < b.len() && data_sz > 6u64 && data_sz <= 1048576u64 {
+                let end = if data_off + data_sz < b.len() { data_off + data_sz } else { b.len() }
+                let p: u64 = data_off
+                while (p < end) {
+                    let s = rd_cstr(b, p, 128u64)
+                    if s.starts_with("GLIBC_") && s.len() > 6u64 {
+                        let ver = s[6..s.len()].clone()
+                        if min_glibc.len() == 0u64 {
+                            min_glibc = ver
+                        } else {
+                            match (parse_semver(ver), parse_semver(min_glibc)) {
+                                (.Some(a), .Some(c)) => {
+                                    if cmp_semver(a, c) > 0i64 { min_glibc = ver }
                                 }
+                                _ => {}
                             }
                         }
-                        p += s.len() + 1u64
                     }
+                    p += s.len() + 1u64
                 }
             }
         }
@@ -234,12 +290,16 @@ fn inspect_elf64(b: [u8], path: str, sha: str) -> BinInfo {
         sha256: sha.clone()
         size_bytes: b.len()
         imports: imports
-        exports: exports
+        exports: []
         rpaths: rpaths
         interp: interp
+        soname: soname
         min_glibc: min_glibc
-        isa_note: ""
+        isa_note: isa_note
         has_rwx: has_rwx
+        is_pie: is_pie
+        has_nx: has_nx
+        has_aslr: is_pie
         has_adhoc_sig: false
         is_signed: false
         wasm_import_count: 0u64
@@ -260,7 +320,13 @@ fn inspect_macho64(b: [u8], path: str, sha: str, le: bool) -> BinInfo {
         0x0100000cu32 => "arm64"
         _ => "macho($cputype)"
     }
+    let filetype = if le { rd_u32_le(b, 12u64) ?? 0u32 } else { rd_u32_be(b, 12u64) ?? 0u32 }
     let ncmds = (if le { rd_u32_le(b, 16u64) ?? 0u32 } else { rd_u32_be(b, 16u64) ?? 0u32 }).to_u64()
+    let flags = if le { rd_u32_le(b, 24u64) ?? 0u32 } else { rd_u32_be(b, 24u64) ?? 0u32 }
+    let is_pie = (flags & 0x00200000u32) != 0u32 // MH_PIE
+    if filetype == 2u32 && !is_pie {
+        warnings.push("Mach-O executable is missing MH_PIE flag")
+    }
     let lim = if ncmds < MAX_BIN_ENTRIES { ncmds } else { MAX_BIN_ENTRIES }
     let pos: u64 = 32u64
     for _ in 0..lim {
@@ -268,13 +334,12 @@ fn inspect_macho64(b: [u8], path: str, sha: str, le: bool) -> BinInfo {
         let cmd = if le { rd_u32_le(b, pos) ?? 0u32 } else { rd_u32_be(b, pos) ?? 0u32 }
         let cmdsize = (if le { rd_u32_le(b, pos + 4u64) ?? 0u32 } else { rd_u32_be(b, pos + 4u64) ?? 0u32 }).to_u64()
         if cmdsize < 8u64 || pos + cmdsize > b.len() { break }
-        // LC_LOAD_DYLIB (0xc), LC_LOAD_WEAK_DYLIB (0x80000018), LC_REEXPORT_DYLIB (0x8000001f)
         if cmd == 0xcu32 || cmd == 0x80000018u32 || cmd == 0x8000001fu32 {
             let name_off = (if le { rd_u32_le(b, pos + 8u64) ?? 0u32 } else { rd_u32_be(b, pos + 8u64) ?? 0u32 }).to_u64()
             if name_off >= 8u64 && name_off < cmdsize {
                 push_unique(mut imports, rd_cstr(b, pos + name_off, cmdsize - name_off))
             }
-        } else if cmd == 0x8000001cu32 { // LC_RPATH
+        } else if cmd == 0x8000001cu32 {
             let name_off = (if le { rd_u32_le(b, pos + 8u64) ?? 0u32 } else { rd_u32_be(b, pos + 8u64) ?? 0u32 }).to_u64()
             if name_off >= 8u64 && name_off < cmdsize {
                 let rp = rd_cstr(b, pos + name_off, cmdsize - name_off)
@@ -283,7 +348,7 @@ fn inspect_macho64(b: [u8], path: str, sha: str, le: bool) -> BinInfo {
                     warnings.push("Mach-O contains potentially unsafe LC_RPATH: $rp")
                 }
             }
-        } else if cmd == 0x1du32 { // LC_CODE_SIGNATURE
+        } else if cmd == 0x1du32 {
             is_signed = true
         }
         pos += cmdsize
@@ -298,9 +363,13 @@ fn inspect_macho64(b: [u8], path: str, sha: str, le: bool) -> BinInfo {
         exports: []
         rpaths: rpaths
         interp: ""
+        soname: ""
         min_glibc: ""
         isa_note: ""
         has_rwx: false
+        is_pie: is_pie
+        has_nx: true
+        has_aslr: is_pie
         has_adhoc_sig: is_signed
         is_signed: is_signed
         wasm_import_count: 0u64
@@ -309,7 +378,6 @@ fn inspect_macho64(b: [u8], path: str, sha: str, le: bool) -> BinInfo {
     }
 }
 
-/// Maps a PE RVA to a file offset using section headers.
 fn pe_rva_to_off(b: [u8], sec_off: u64, nsec: u64, rva: u64) -> Option<u64> {
     for i in 0..nsec {
         let s = sec_off + i * 40u64
@@ -340,9 +408,10 @@ fn inspect_pe(b: [u8], path: str, sha: str) -> BinInfo {
         || b[pe_off + 2u64] != 0u8 || b[pe_off + 3u64] != 0u8 {
         return BinInfo {
             path: path.clone(), format: "unknown", arch: "unknown", sha256: sha.clone(), size_bytes: b.len(),
-            imports: [], exports: [], rpaths: [], interp: "", min_glibc: "", isa_note: "",
-            has_rwx: false, has_adhoc_sig: false, is_signed: false, wasm_import_count: 0u64,
-            wasm_max_pages: .None, warnings: ["invalid PE signature"],
+            imports: [], exports: [], rpaths: [], interp: "", soname: "", min_glibc: "", isa_note: "",
+            has_rwx: false, is_pie: false, has_nx: false, has_aslr: false, has_adhoc_sig: false,
+            is_signed: false, wasm_import_count: 0u64, wasm_max_pages: .None,
+            warnings: ["invalid PE signature"],
         }
     }
     let machine = rd_u16_le(b, pe_off + 4u64) ?? 0u16
@@ -358,8 +427,9 @@ fn inspect_pe(b: [u8], path: str, sha: str) -> BinInfo {
     let sec_off = opt_off + opt_sz
     let nsec_lim = if nsec < 256u64 { nsec } else { 256u64 }
     let is_signed = false
+    let has_aslr = false
+    let has_nx = false
 
-    // Section RWX check (IMAGE_SCN_MEM_EXECUTE=0x20000000 | IMAGE_SCN_MEM_WRITE=0x80000000)
     for i in 0..nsec_lim {
         let s = sec_off + i * 40u64
         if s + 40u64 > b.len() { break }
@@ -371,9 +441,19 @@ fn inspect_pe(b: [u8], path: str, sha: str) -> BinInfo {
         }
     }
 
-    // Parse DataDirectory[1] (Import Table) and DataDirectory[4] (Security/Authenticode)
-    if opt_off + 2u64 <= b.len() {
+    if opt_off + 72u64 <= b.len() {
         let magic = rd_u16_le(b, opt_off) ?? 0u16
+        let dll_chars = if magic == 0x20bu16 || magic == 0x10bu16 {
+            rd_u16_le(b, opt_off + 70u64) ?? 0u16
+        } else {
+            0u16
+        }
+        if magic == 0x20bu16 || magic == 0x10bu16 {
+            has_aslr = (dll_chars & 0x0040u16) != 0u16 // DYNAMIC_BASE
+            has_nx = (dll_chars & 0x0100u16) != 0u16 // NX_COMPAT
+            if !has_aslr { warnings.push("PE binary missing DYNAMIC_BASE (ASLR disabled)") }
+            if !has_nx { warnings.push("PE binary missing NX_COMPAT (DEP disabled)") }
+        }
         let dd_off = if magic == 0x20bu16 { opt_off + 112u64 } else if magic == 0x10bu16 { opt_off + 96u64 } else { 0u64 }
         if dd_off > 0u64 && dd_off + 40u64 <= sec_off {
             let imp_rva = (rd_u32_le(b, dd_off + 8u64) ?? 0u32).to_u64()
@@ -412,9 +492,13 @@ fn inspect_pe(b: [u8], path: str, sha: str) -> BinInfo {
         exports: []
         rpaths: []
         interp: ""
+        soname: ""
         min_glibc: ""
         isa_note: ""
         has_rwx: has_rwx
+        is_pie: has_aslr
+        has_nx: has_nx
+        has_aslr: has_aslr
         has_adhoc_sig: false
         is_signed: is_signed
         wasm_import_count: 0u64
@@ -443,7 +527,7 @@ fn inspect_wasm(b: [u8], path: str, sha: str) -> BinInfo {
             break
         }
         let sec_end = p_data + sec_len
-        if sec_id == 2u8 { // Import section
+        if sec_id == 2u8 {
             match rd_uleb128(b, p_data) {
                 .Some((cnt, start_p)) => {
                     let lim = if cnt < MAX_BIN_ENTRIES { cnt } else { MAX_BIN_ENTRIES }
@@ -461,11 +545,11 @@ fn inspect_wasm(b: [u8], path: str, sha: str) -> BinInfo {
                         let kind = b[kp]
                         let np = kp + 1u64
                         match kind {
-                            0u8 => { // func typeidx
+                            0u8 => {
                                 let (_, next_p) = rd_uleb128(b, np) ?? break
                                 cur = next_p
                             }
-                            1u8 => { // table: elemtype + limits
+                            1u8 => {
                                 if np + 1u64 > sec_end { break }
                                 let (flags, lp) = rd_uleb128(b, np + 1u64) ?? break
                                 let (_, lp2) = rd_uleb128(b, lp) ?? break
@@ -476,7 +560,7 @@ fn inspect_wasm(b: [u8], path: str, sha: str) -> BinInfo {
                                     cur = lp2
                                 }
                             }
-                            2u8 => { // memory: limits
+                            2u8 => {
                                 let (flags, lp) = rd_uleb128(b, np) ?? break
                                 let (_, lp2) = rd_uleb128(b, lp) ?? break
                                 if (flags & 1u64) != 0u64 {
@@ -486,7 +570,7 @@ fn inspect_wasm(b: [u8], path: str, sha: str) -> BinInfo {
                                     cur = lp2
                                 }
                             }
-                            3u8 => { // global: valtype + mut
+                            3u8 => {
                                 if np + 2u64 > sec_end { break }
                                 cur = np + 2u64
                             }
@@ -496,7 +580,7 @@ fn inspect_wasm(b: [u8], path: str, sha: str) -> BinInfo {
                 }
                 .None => warnings.push("invalid WASM import count")
             }
-        } else if sec_id == 5u8 { // Memory section
+        } else if sec_id == 5u8 {
             match rd_uleb128(b, p_data) {
                 .Some((cnt, mp)) => {
                     if cnt > 0u64 {
@@ -520,7 +604,7 @@ fn inspect_wasm(b: [u8], path: str, sha: str) -> BinInfo {
                 }
                 .None => {}
             }
-        } else if sec_id == 7u8 { // Export section
+        } else if sec_id == 7u8 {
             match rd_uleb128(b, p_data) {
                 .Some((cnt, start_p)) => {
                     let lim = if cnt < MAX_BIN_ENTRIES { cnt } else { MAX_BIN_ENTRIES }
@@ -552,9 +636,13 @@ fn inspect_wasm(b: [u8], path: str, sha: str) -> BinInfo {
         exports: exports
         rpaths: []
         interp: ""
+        soname: ""
         min_glibc: ""
         isa_note: ""
         has_rwx: false
+        is_pie: false
+        has_nx: true
+        has_aslr: false
         has_adhoc_sig: false
         is_signed: false
         wasm_import_count: icount
@@ -579,7 +667,7 @@ pub fn inspect_binary(bytes: [u8], path: str) -> BinInfo {
             return inspect_macho64(bytes, path, sha, false)
         }
     }
-    if bytes.len() >= 64u64 && bytes[0] == 77u8 && bytes[1] == 90u8 { // MZ
+    if bytes.len() >= 64u64 && bytes[0] == 77u8 && bytes[1] == 90u8 {
         return inspect_pe(bytes, path, sha)
     }
     if bytes.len() >= 8u64
@@ -597,9 +685,13 @@ pub fn inspect_binary(bytes: [u8], path: str) -> BinInfo {
         exports: []
         rpaths: []
         interp: ""
+        soname: ""
         min_glibc: ""
         isa_note: ""
         has_rwx: false
+        is_pie: false
+        has_nx: false
+        has_aslr: false
         has_adhoc_sig: false
         is_signed: false
         wasm_import_count: 0u64

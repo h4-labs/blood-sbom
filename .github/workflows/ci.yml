@@ -12,7 +12,7 @@ jobs:
   build-and-verify:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install clang and lld
         run: |
@@ -25,15 +25,15 @@ jobs:
           sh /tmp/install-blood.sh --version 0.0.26
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
-      - name: Check and lint
+      - name: Check and strict lint (0 errors, 0 warnings)
         run: |
           blood check
-          blood lint --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print("lint:", d["errors"], "errors,", d["warnings"], "warnings"); sys.exit(1 if d["errors"] else 0)'
+          blood lint --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print("lint:", d["errors"], "errors,", d["warnings"], "warnings,", d["advice"], "advice"); sys.exit(1 if d["errors"] or d["warnings"] else 0)'
 
-      - name: Unit and seeded property tests
+      - name: Unit and seeded property tests (50 seeds)
         run: |
           blood test
-          blood test --seeds 25
+          blood test --seeds 50
 
       - name: Compile-time capability leak controls
         run: bash tests/run_leak_controls.sh
@@ -49,14 +49,15 @@ jobs:
           test "$H1" = "$H2"
           echo "reproducible wasm sha256: $H1"
 
-      - name: Verify schemas, determinism, and zero-import WASM
+      - name: Verify schemas (HOL advisories + OSV v1.6), determinism, and zero-import WASM
         run: |
           python3 scripts/verify_schemas.py . tests/fixtures/sample_advisories.json
           python3 scripts/verify_schemas.py tests/fixtures tests/fixtures/sample_advisories.json
+          python3 scripts/verify_schemas.py tests/fixtures tests/fixtures/sample_osv.json
           ./blood-sbom gate web/blood-sbom.wasm --deny-wasm-imports
 
       - name: Live Node.js WASM32 runtime check
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
 

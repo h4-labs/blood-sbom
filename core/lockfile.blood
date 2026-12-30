@@ -103,13 +103,13 @@ pub fn parse_package_lock(src: str) -> Vec<LockedDep> {
     let out: Vec<LockedDep> = []
     let toks = tokenize(src)
     let start: u64 = 0u64
-    let found = false
-    for idx in 0..toks.len() {
+    let found = for idx in 0..toks.len() {
         if toks[idx].kind == .Ident && toks[idx].text == "Lock" && idx + 1u64 < toks.len() && toks[idx + 1u64].kind == .LBrace {
             start = idx + 1u64
-            found = true
-            break
+            break true
         }
+    } else {
+        false
     }
     if !found {
         return out
@@ -159,20 +159,19 @@ pub fn parse_thorn_lock(src: str, lock_path: str) -> Result<ThornLock, str> {
     let packages: Vec<ThornPackage> = []
     let sources: Vec<ThornSource> = []
 
-    match (try { root.opt_field("packages")? } catch { _ => .None }) {
+    match json_opt_field(root, "packages") {
         .Some(pkgs_cur) => {
             let cur = pkgs_cur
-            let limit: u64 = 0u64
-            loop (limit = 0u64) {
+            loop (limit: u64 = 0u64) {
                 if limit >= 4096u64 { break }
-                match (try { cur.next_field()? } catch { _ => .None }) {
+                match json_next_field(mut cur) {
                     .Some(f) => {
                         let key = std.text.from_utf8_lossy(f.key_raw)
                         let vcur = f.value
-                        let recipe = try { vcur.str_or("recipe", "")? } catch { _ => "" }
-                        let bundle = try { vcur.str_or("bundle", "")? } catch { _ => "" }
-                        let revision = try { vcur.str_or("revision", "")? } catch { _ => "" }
-                        let version = try { vcur.str_or("version", "")? } catch { _ => "" }
+                        let recipe = json_str_or(vcur, "recipe", "")
+                        let bundle = json_str_or(vcur, "bundle", "")
+                        let revision = json_str_or(vcur, "revision", "")
+                        let version = json_str_or(vcur, "version", "")
                         packages.push(ThornPackage {
                             key: key.clone()
                             name: thorn_pkg_name(key)
@@ -190,16 +189,15 @@ pub fn parse_thorn_lock(src: str, lock_path: str) -> Result<ThornLock, str> {
         .None => {}
     }
 
-    match (try { root.opt_field("sources")? } catch { _ => .None }) {
+    match json_opt_field(root, "sources") {
         .Some(srcs_cur) => {
             let cur = srcs_cur
-            let limit: u64 = 0u64
-            loop (limit = 0u64) {
+            loop (limit: u64 = 0u64) {
                 if limit >= 8192u64 { break }
-                match (try { cur.next_field()? } catch { _ => .None }) {
+                match json_next_field(mut cur) {
                     .Some(f) => {
                         let url = std.text.from_utf8_lossy(f.key_raw)
-                        let sha = try { f.value.as_str()? } catch { _ => "" }
+                        let sha = json_as_str(f.value)
                         sources.push(ThornSource { url: url, sha256: sha })
                         continue(limit + 1u64)
                     }

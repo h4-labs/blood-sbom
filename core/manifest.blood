@@ -40,9 +40,7 @@ fn is_ident_cont(b: u8) -> bool {
 pub fn tokenize(src: str) -> Vec<Tok> {
     let toks: Vec<Tok> = []
     let n = src.len()
-    let i: u64 = 0u64
-    let line: u64 = 1u64
-    loop (i = 0u64, line = 1u64) {
+    loop (i: u64 = 0u64, line: u64 = 1u64) {
         if i >= n || toks.len() >= MAX_TOKENS { break }
         let b = src.byte(i)
         if b == 32u8 || b == 9u8 || b == 13u8 {
@@ -155,7 +153,7 @@ pub fn skip_balanced(toks: [Tok], start: u64, open_k: TokKind, close_k: TokKind)
     let depth: u64 = 0u64
     let i: u64 = start
     while (i < toks.len()) {
-        let k = toks[i].kind.clone()
+        let k = toks[i].kind
         if k == open_k {
             depth += 1u64
             if depth > MAX_PARSE_DEPTH + 16u64 { return toks.len() }
@@ -486,13 +484,13 @@ fn parse_grants_array(toks: [Tok], start: u64) -> (Vec<GrantRule>, u64) {
 pub fn parse_package_manifest(src: str, manifest_path: str) -> Option<PackageManifest> {
     let toks = tokenize(src)
     let start: u64 = 0u64
-    let found = false
-    for idx in 0..toks.len() {
+    let found = for idx in 0..toks.len() {
         if toks[idx].kind == .Ident && toks[idx].text == "Package" && idx + 1u64 < toks.len() && toks[idx + 1u64].kind == .LBrace {
             start = idx + 1u64
-            found = true
-            break
+            break true
         }
+    } else {
+        false
     }
     if !found {
         return .None
@@ -654,13 +652,13 @@ pub fn parse_package_manifest(src: str, manifest_path: str) -> Option<PackageMan
 pub fn parse_workspace_manifest(src: str, ws_path: str) -> Option<WorkspaceManifest> {
     let toks = tokenize(src)
     let start: u64 = 0u64
-    let found = false
-    for idx in 0..toks.len() {
+    let found = for idx in 0..toks.len() {
         if toks[idx].kind == .Ident && toks[idx].text == "Workspace" && idx + 1u64 < toks.len() && toks[idx + 1u64].kind == .LBrace {
             start = idx + 1u64
-            found = true
-            break
+            break true
         }
+    } else {
+        false
     }
     if !found {
         return .None
