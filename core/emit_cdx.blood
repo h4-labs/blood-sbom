@@ -253,6 +253,9 @@ pub fn emit_cyclonedx(report: ScanReport, pretty: bool) -> str {
         push_kv_key(mut out, "properties", true)
         out.push_byte(91u8)
         push_prop(mut out, "blood:audited", audit_val, false)
+        if !report.tls_disabled_explicit && report.tls_awslc_explicit {
+            push_prop(mut out, "blood:unsupported-targets", "linux-*-musl,windows-arm64,wasm32-*", true)
+        }
         out.push_byte(93u8)
         out.push_byte(125u8)
     }
@@ -270,6 +273,7 @@ pub fn emit_cyclonedx(report: ScanReport, pretty: bool) -> str {
         push_kv_key(mut out, "properties", true)
         out.push_byte(91u8)
         push_prop(mut out, "blood:audited", "awslc_unaudited", false)
+        push_prop(mut out, "blood:unsupported-targets", "linux-*-musl,windows-arm64,wasm32-*", true)
         out.push_byte(93u8)
         out.push_byte(125u8)
     }

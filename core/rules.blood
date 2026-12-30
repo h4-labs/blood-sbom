@@ -148,6 +148,10 @@ pub fn all_rule_docs() -> Vec<RuleDoc> {
             tags: ["blood-0.0.28", "deprecated", "crypto", "migration"],
             rationale: "Blood 0.0.28 (#12067) removed `tls.openssl` and `crypto.openssl` in favor of statically linked `tls.awslc` and `crypto.awslc` via `Ffi.archives`.",
             remediation: "Switch dependencies and `provide` blocks to `tls.awslc` / `crypto.awslc` and verify pinned `Ffi.archives` digests." },
+        RuleDoc { id: "BSBOM-CRYPTO-004", title: "Official quic dependency still links OpenSSL", severity: "low",
+            tags: ["blood-0.0.28", "crypto", "openssl", "supply-chain"],
+            rationale: "Per Blood 0.0.28 release notes, `pkg/quic` still uses `ngtcp2` with system OpenSSL rather than the static `awslc` backend.",
+            remediation: "Track system OpenSSL CVEs separately for `quic` consumers and verify runtime library pinning." },
     ]
 }
 

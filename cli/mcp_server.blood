@@ -49,7 +49,7 @@ fn mcp_tool_text(id_raw: str, text: str, is_error: bool) needs { std.sys.Stdio }
     push_kv_str(mut out, "type", "text", false)
     push_kv_str(mut out, "text", text, true)
     out.push_str("}],")
-    push_kv_bool(mut out, "isError", is_error, false)
+    push_kv_bool_first(mut out, "isError", is_error)
     out.push_byte(125u8)
     mcp_result_raw(id_raw, std.text.from_utf8_lossy(out.view_of()))
 }

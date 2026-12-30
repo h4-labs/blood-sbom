@@ -19,8 +19,7 @@ pub fn push_kv_u64(mut out: std.bytes.Bytes, key: str, val: u64, comma: bool) {
     out.push_u64(val)
 }
 
-pub fn push_kv_bool(mut out: std.bytes.Bytes, key: str, val: bool, comma: bool = true) {
-    if comma { out.push_byte(44u8) }
+pub fn push_kv_bool_first(mut out: std.bytes.Bytes, key: str, val: bool) {
     push_json_str(mut out, key)
     out.push_byte(58u8)
     if val {
@@ -28,6 +27,11 @@ pub fn push_kv_bool(mut out: std.bytes.Bytes, key: str, val: bool, comma: bool =
     } else {
         out.push_str("false")
     }
+}
+
+pub fn push_kv_bool(mut out: std.bytes.Bytes, key: str, val: bool) {
+    out.push_byte(44u8)
+    push_kv_bool_first(mut out, key, val)
 }
 
 pub fn push_kv_key(mut out: std.bytes.Bytes, key: str, comma: bool) {
@@ -89,30 +93,39 @@ pub fn github_slug(url: str) -> Option<str> {
     .None
 }
 
+/// Named components for building a Package URL (purl).
+pub struct PurlSpec {
+    pub name: str
+    pub url: str
+    pub version: str
+    pub commit: str
+    pub subpath: str
+}
+
 /// Builds a Package URL (purl) for a Blood package or Git dependency.
-pub fn build_purl(name: str, url: str, version: str, commit: str, subpath: str) -> str {
-    let ver_part = if commit.len() > 0u64 {
-        commit.clone()
-    } else if version.len() > 0u64 {
-        version.clone()
+pub fn build_purl(spec: PurlSpec) -> str {
+    let ver_part = if spec.commit.len() > 0u64 {
+        spec.commit.clone()
+    } else if spec.version.len() > 0u64 {
+        spec.version.clone()
     } else {
         ""
     }
-    match github_slug(url) {
+    match github_slug(spec.url) {
         .Some(slug) => {
             let base = if ver_part.len() > 0u64 {
                 "pkg:github/$slug@$ver_part"
             } else {
                 "pkg:github/$slug"
             }
-            if subpath.len() > 0u64 {
-                "$base#$subpath"
+            if spec.subpath.len() > 0u64 {
+                "$base#${spec.subpath}"
             } else {
                 base
             }
         }
         .None => {
-            let esc = purl_escape(name)
+            let esc = purl_escape(spec.name)
             if ver_part.len() > 0u64 {
                 "pkg:generic/$esc@$ver_part"
             } else {

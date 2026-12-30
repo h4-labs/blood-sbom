@@ -21,7 +21,7 @@ Supply-chain SBOM, CBOM, OpenVEX, cross-file call-graph reachability, per-packag
 | Unit & seeded property tests | `37/37` pass (`blood test`, incl. PAX `tar-minefield` & Blood `0.0.28` AWS-LC/Argon2 CBOM) + `4/4` × 50 seeds (`blood test --seeds 50`) |
 | Compile-time capability leak controls | `9/9` rejected with `service_wiring` |
 | MCP stdio test suite | `15/15` checks pass (all **9** read-only tools, **34** rules, `tags`, `exclude`, reachability, fix-caps, CDX/SPDX diff, errors) |
-| Node.js `wasm32` runtime tests | `6/6` pass (`0` imports, `.blood` AST, `.tar.gz`, self-scan, SARIF **34** rules) |
+| Node.js `wasm32` runtime tests | `6/6` pass (`0` imports, `.blood` AST, `.tar.gz`, self-scan, SARIF **35** rules) |
 | Real-world `.tar.zst` (Python 3.14 PEP 784) | `PASS` (pure-Blood `std.compress.zstd.decompress`, `caps: []`) |
 
 ## What it does
@@ -35,7 +35,7 @@ Supply-chain SBOM, CBOM, OpenVEX, cross-file call-graph reachability, per-packag
 - **Archive inspection (`BSBOM-ARCH-001`, pure Blood `caps: []`):** inspects **TAR** (with POSIX PAX `tar-minefield` hardening: duplicate keys, global `'g'` `path`/`size`/`linkpath` overrides, empty values, USTAR/PAX size disagreements, and masked traversal paths), **TAR.GZ/TGZ**, **TAR.ZST/TZST**, **ZIP** (`STORE` + `DEFLATE`), and **Unix `ar` (`.a`)** static libraries (with GNU `/` symbol indexes and nested binaries), enforcing `MAX_DECOMP_RATIO=25`, `MAX_ARCHIVE_UNCOMPRESSED=64 MiB`, `MAX_ARCHIVE_ENTRIES=2048`, and path-traversal/link rejection.
 - **Binary hardening & native symbol risk classification (`BSBOM-SYM-001`):** inspects ELF64 (`.dynsym`/`.symtab`, `DT_SONAME`, `x86-64-v2/v3/v4`, `GLIBC_*`), Mach-O 64 (`LC_SYMTAB`, `MH_PIE`, `LC_CODE_SIGNATURE`), PE32/PE32+ (Export Directory, IAT/ILT DLL+function names, ASLR/DEP/RWX), and WASM32 (imports/exports/memory pages).
 - **Declarative OrgPolicy engine (`--policy`, `--today`):** JSON policy with `allowed_caps`, `denied_packages`, `require_pinned_sha`, `require_toolchain_min`, `deny_rwx`, `deny_non_pie`, `deny_unsigned`, `deny_unaudited_tls`, `deny_unaudited_crypto`, `deny_ffi`, `deny_wasm_imports`, `deny_native_risks`, and date-bounded `allow_exceptions` (fail-closed when `--today` is omitted).
-- **34 documented rules (`rules`, `explain <RULE_ID>`):** rationale and remediation emitted dynamically in SARIF 2.1.0, CLI, and MCP. Supports repeatable `--exclude <PREFIX>` (CLI + MCP `sbom_scan`).
+- **35 documented rules (`rules`, `explain <RULE_ID>`):** rationale and remediation emitted dynamically in SARIF 2.1.0, CLI, and MCP. Supports repeatable `--exclude <PREFIX>` (CLI + MCP `sbom_scan`).
 - **Read-only MCP server (`blood-sbom mcp`):** newline-delimited JSON-RPC 2.0 over stdio exposing **9** tools: `sbom_scan`, `sbom_inspect_binary`, `sbom_least_privilege`, `sbom_check_advisories`, `sbom_diff`, `sbom_explain_rule`, `sbom_reachability`, `sbom_fix_caps`, and `sbom_tags`.
 
 ## Observed corpus results (verified `2026-12-30`, `17,033` public Blood functions)
@@ -52,7 +52,7 @@ Full source + manifest/lockfile scans correlated against `hashgraph-online/blood
 ## GitHub Action
 
 ```yaml
-- uses: h4-labs/blood-sbom@v0.9.0
+- uses: h4-labs/blood-sbom@v0.9.1
   with:
     path: .
     format: sarif
@@ -65,7 +65,7 @@ Full source + manifest/lockfile scans correlated against `hashgraph-online/blood
     fail-on: high
 ```
 
-Downloads the matching `v0.9.0` release archive (`linux-x86_64`, `linux-arm64`), verifies SHA-256 against `SHA256SUMS.txt` fail-closed, writes a Markdown step summary, and gates CI on policy violations.
+Downloads the matching `v0.9.1` release archive (`linux-x86_64`, `linux-arm64`), verifies SHA-256 against `SHA256SUMS.txt` fail-closed, writes a Markdown step summary, and gates CI on policy violations.
 
 ## Quickstart
 

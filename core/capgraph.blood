@@ -47,7 +47,7 @@ pub fn analyze_bundle(bundle: ScanBundle) -> ScanReport {
             let eff_caps = if pkg.caps_declared { pkg.caps_mask } else { CAP_ALL }
             let pos = nodes.len()
             idx_map.insert(pkg.name.clone(), pos)
-            let pkg_purl = build_purl(pkg.name, "", pkg.version, "", pkg.manifest_path)
+            let pkg_purl = build_purl(PurlSpec { name: pkg.name.clone(), url: "", version: pkg.version.clone(), commit: "", subpath: pkg.manifest_path.clone() })
             nodes.push(EffectiveNode {
                 name: pkg.name.clone()
                 kind: "workspace-package"
@@ -152,7 +152,7 @@ pub fn analyze_bundle(bundle: ScanBundle) -> ScanReport {
     // 2. Merge locked dependencies from package.lock
     for ld in bundle.locked_deps {
         let unpinned = ld.commit.len() == 0u64 || !is_commit_sha(ld.commit)
-        let purl = build_purl(ld.name, ld.url, ld.version, ld.commit, ld.path)
+        let purl = build_purl(PurlSpec { name: ld.name.clone(), url: ld.url.clone(), version: ld.version.clone(), commit: ld.commit.clone(), subpath: ld.path.clone() })
         let tls_flag = is_unaudited_tls_pkg(ld.name)
         let crypto_flag = is_unaudited_crypto_pkg(ld.name)
         match idx_map.get_cloned_str(ld.name.clone()) {
@@ -269,7 +269,7 @@ pub fn analyze_bundle(bundle: ScanBundle) -> ScanReport {
                     name: g.target.clone()
                     kind: "granted-transitive"
                     version: "0.0.0"
-                    purl: build_purl(g.target, "", "", "", "")
+                    purl: build_purl(PurlSpec { name: g.target.clone(), url: "", version: "", commit: "", subpath: "" })
                     source_url: ""
                     commit: ""
                     hash: ""
@@ -678,6 +678,21 @@ pub fn analyze_bundle(bundle: ScanBundle) -> ScanReport {
             line: 1u64
             evidence: if bundle.tls_openssl_explicit { "tls.openssl" } else { "crypto.openssl" }
         })
+    }
+    for pkg in bundle.packages {
+        for dep in pkg.deps {
+            if dep.source_kind is .Official && dep.name == "quic" {
+                findings.push(Finding {
+                    rule_id: "BSBOM-CRYPTO-004"
+                    severity: .Low
+                    message: "Official package 'quic' still links OpenSSL via ngtcp2 in Blood 0.0.28 (not migrated to AWS-LC static archives)"
+                    component: pkg.name.clone()
+                    file: pkg.manifest_path.clone()
+                    line: 1u64
+                    evidence: "dep=quic"
+                })
+            }
+        }
     }
     let recommended_caps = bundle.observed_caps
     if bundle.pkg_audits.len() > 0u64 {

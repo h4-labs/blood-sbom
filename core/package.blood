@@ -1,6 +1,6 @@
 Package {
     name: "blood_sbom_core"
-    version: "0.9.0"
+    version: "0.9.1"
     caps: []
     test_caps: []
 }

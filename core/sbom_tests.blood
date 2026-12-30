@@ -761,9 +761,9 @@ test "CycloneDX 1.6 ingest and cross-SBOM diff" {
     assert d.net_new_caps_count == 2u64
 }
 
-test "rules catalog contains 34 unique rules and matches SARIF" {
+test "rules catalog contains 35 unique rules and matches SARIF" {
     let docs = all_rule_docs()
-    assert docs.len() == 34u64
+    assert docs.len() == 35u64
     for i in 0..docs.len() {
         for j in (i + 1u64)..docs.len() {
             assert docs[i].id != docs[j].id
@@ -1019,7 +1019,7 @@ test "CycloneDX 1.6 CBOM includes native OpenSSL binary symbols" {
 
 test "rule tags, CWE taxonomy, and SARIF properties.tags" {
     let docs = all_rule_docs()
-    assert docs.len() == 34u64
+    assert docs.len() == 35u64
     for d in docs {
         assert d.tags.len() >= 2u64
     }
@@ -1157,4 +1157,52 @@ test "Blood 0.0.28 AWS-LC/Argon2 CBOM and removed OpenSSL backend detection" {
     assert cdx.contains("Blood Argon2 20190702")
     assert cdx.contains("native_awslc")
     assert cdx.contains("native_argon2")
+    assert cdx.contains("blood:unsupported-targets")
+    assert cdx.contains("linux-*-musl,windows-arm64,wasm32-*")
+}
+
+test "blood 0.0.28 quic OpenSSL remnant emits BSBOM-CRYPTO-004" {
+    let b = empty_bundle("quic_app")
+    b.packages.push(PackageManifest {
+        name: "quic_app"
+        version: "0.1.0"
+        entry: "main.blood"
+        manifest_path: "package.blood"
+        toolchain: "0.0.28"
+        caps_declared: true
+        caps_mask: CAP_NET
+        test_caps_declared: false
+        test_caps_mask: 0u16
+        has_ffi: false
+        ffi_detail: ""
+        ffi_archives: []
+        deps: [DepSpec { name: "quic", source_kind: .Official, url: "", ref_name: "", rev: "", path: "", caps_declared: false, caps_mask: 0u16, allow_ffi: false, allow_callbacks: [], test_only: false }]
+        test_deps: []
+        grants: []
+    })
+    let rep = analyze_bundle(b)
+    let has_c004 = for f in rep.findings { if f.rule_id == "BSBOM-CRYPTO-004" { break true } } else { false }
+    assert has_c004
+
+    let clean = empty_bundle("non_quic_app")
+    clean.packages.push(PackageManifest {
+        name: "non_quic_app"
+        version: "0.1.0"
+        entry: "main.blood"
+        manifest_path: "package.blood"
+        toolchain: "0.0.28"
+        caps_declared: true
+        caps_mask: 0u16
+        test_caps_declared: false
+        test_caps_mask: 0u16
+        has_ffi: false
+        ffi_detail: ""
+        ffi_archives: []
+        deps: [DepSpec { name: "crypto", source_kind: .Official, url: "", ref_name: "", rev: "", path: "", caps_declared: false, caps_mask: 0u16, allow_ffi: false, allow_callbacks: [], test_only: false }]
+        test_deps: []
+        grants: []
+    })
+    let rep_clean = analyze_bundle(clean)
+    let clean_c004 = for f in rep_clean.findings { if f.rule_id == "BSBOM-CRYPTO-004" { break true } } else { false }
+    assert !clean_c004
 }
