@@ -55,7 +55,7 @@ pub fn emit_cyclonedx(report: ScanReport, pretty: bool) -> str {
     out.push_str("{\"components\":[{")
     push_kv_str(mut out, "type", "application", false)
     push_kv_str(mut out, "name", "blood-sbom", true)
-    push_kv_str(mut out, "version", "0.5.0", true)
+    push_kv_str(mut out, "version", "0.6.0", true)
     out.push_str("}]}")
 
     push_kv_key(mut out, "component", true)
@@ -254,6 +254,33 @@ pub fn emit_cyclonedx(report: ScanReport, pretty: bool) -> str {
         push_prop(mut out, "blood:audited", if report.tls_disabled_explicit { "disabled" } else { "openssl" }, false)
         out.push_byte(93u8)
         out.push_byte(125u8)
+    }
+    // Emit CBOM cryptographic-asset entries for native OpenSSL/crypto binary imports
+    for bi in report.binaries {
+        for rs in bi.risk_symbols {
+            if !rs.contains("crypto_native") { continue }
+            let asset = if rs.contains("SSL_CTX_new") { "OpenSSL TLS (SSL_CTX_new)" } else { "OpenSSL EVP (EVP_DigestInit_ex)" }
+            let dup = for x in cbom_seen { if x == asset { break true } } else { false }
+            if dup { continue }
+            cbom_seen.push(asset.clone())
+            if !first_comp { out.push_byte(44u8) }
+            first_comp = false
+            let is_ssl = rs.contains("SSL_CTX_new")
+            out.push_byte(123u8)
+            push_kv_str(mut out, "type", "cryptographic-asset", false)
+            push_kv_str(mut out, "bom-ref", "cbom:${safe_id(asset)}", true)
+            push_kv_str(mut out, "name", asset, true)
+            push_kv_key(mut out, "cryptoProperties", true)
+            out.push_byte(123u8)
+            push_kv_str(mut out, "assetType", if is_ssl { "protocol" } else { "algorithm" }, false)
+            out.push_byte(125u8)
+            push_kv_key(mut out, "properties", true)
+            out.push_byte(91u8)
+            push_prop(mut out, "blood:audited", "native_openssl", false)
+            push_prop(mut out, "binary:path", bi.path, true)
+            out.push_byte(93u8)
+            out.push_byte(125u8)
+        }
     }
     out.push_byte(93u8)
 

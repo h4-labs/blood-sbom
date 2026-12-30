@@ -183,7 +183,7 @@ test "capgraph detects transitive tls, cycles, advisories, and diff creep" {
         name: "app", version: "0.1.0", entry: "main", manifest_path: "package.blood",
         toolchain: "0.0.22", caps_declared: true, caps_mask: CAP_STDIO,
         test_caps_declared: true, test_caps_mask: CAP_STDIO,
-        has_ffi: false, ffi_detail: "", deps: [], test_deps: [], grants: [],
+        has_ffi: false, ffi_detail: "", ffi_archives: [], deps: [], test_deps: [], grants: [],
     })
     let adv_json = """
 [{"id":"GHSA-test-1","affected":"<= 0.0.23","fixed":"0.0.24","shape":"demo advisory"}]
@@ -204,7 +204,7 @@ test "capgraph detects transitive tls, cycles, advisories, and diff creep" {
         name: "app", version: "0.2.0", entry: "main", manifest_path: "package.blood",
         toolchain: "0.0.26", caps_declared: true, caps_mask: CAP_STDIO | CAP_NET,
         test_caps_declared: true, test_caps_mask: CAP_STDIO,
-        has_ffi: false, ffi_detail: "", deps: [], test_deps: [], grants: [],
+        has_ffi: false, ffi_detail: "", ffi_archives: [], deps: [], test_deps: [], grants: [],
     })
     head.locked_deps.push(LockedDep {
         name: "a", url: "https://github.com/anomalyco/blood.git", version: "0.1.0",
@@ -695,7 +695,7 @@ test "policy engine enforces org rules and active vs expired exceptions" {
         name: "svc", version: "1.0.0", entry: "main", manifest_path: "package.blood",
         toolchain: "0.0.26", caps_declared: true, caps_mask: CAP_FS | CAP_NET,
         test_caps_declared: true, test_caps_mask: CAP_FS,
-        has_ffi: false, ffi_detail: "", deps: [], test_deps: [], grants: [],
+        has_ffi: false, ffi_detail: "", ffi_archives: [], deps: [], test_deps: [], grants: [],
     })
     b.locked_deps.push(LockedDep {
         name: "sketchy", url: "https://github.com/example/s.git", version: "0.1.0",
@@ -719,6 +719,7 @@ test "lock_verify detects BSBOM-DRIFT-001 through 004" {
         toolchain: "0.0.27", caps_declared: true, caps_mask: CAP_FS,
         test_caps_declared: true, test_caps_mask: CAP_FS,
         has_ffi: false, ffi_detail: "",
+        ffi_archives: [],
         deps: [
             DepSpec { name: "ext_a", source_kind: .Git, url: "https://example.com/a.git", ref_name: "", rev: "427981f4d5a53da52eaa1f70b75170bd23c2de46", path: "", caps_declared: true, caps_mask: CAP_FS, allow_ffi: false, allow_callbacks: [], test_only: false },
             DepSpec { name: "missing_dep", source_kind: .Official, url: "", ref_name: "", rev: "", path: "", caps_declared: false, caps_mask: 0u16, allow_ffi: false, allow_callbacks: [], test_only: false },
@@ -760,9 +761,9 @@ test "CycloneDX 1.6 ingest and cross-SBOM diff" {
     assert d.net_new_caps_count == 2u64
 }
 
-test "rules catalog contains 32 unique rules and matches SARIF" {
+test "rules catalog contains 33 unique rules and matches SARIF" {
     let docs = all_rule_docs()
-    assert docs.len() == 32u64
+    assert docs.len() == 33u64
     for i in 0..docs.len() {
         for j in (i + 1u64)..docs.len() {
             assert docs[i].id != docs[j].id
@@ -811,7 +812,7 @@ test "capgraph mitigates BSBOM-TLS-002 with tls.Disabled and flags BSBOM-CAP-002
         name: "hardened", version: "0.1.0", entry: "main", manifest_path: "package.blood",
         toolchain: "0.0.27", caps_declared: true, caps_mask: CAP_STDIO | CAP_NET,
         test_caps_declared: true, test_caps_mask: CAP_STDIO,
-        has_ffi: false, ffi_detail: "", deps: [], test_deps: [], grants: [],
+        has_ffi: false, ffi_detail: "", ffi_archives: [], deps: [], test_deps: [], grants: [],
     })
     b.locked_deps.push(LockedDep {
         name: "tls.io", url: "https://github.com/anomalyco/blood.git", version: "0.1.0",
@@ -950,4 +951,68 @@ test "CycloneDX 1.6 emits CBOM cryptographic-asset entries" {
     assert cdx.contains("\"type\":\"cryptographic-asset\"")
     assert cdx.contains("\"cryptoProperties\"")
     assert cdx.contains("tls.Disabled")
+}
+
+test "Blood 0.0.27 root Grant source check and Ffi.archives extraction" {
+    let ws_bad = """
+Workspace {
+    members: ["app"]
+    toolchain: "0.0.27"
+    grants: [
+        Grant { via: ["http", "tls.io"], caps: [.Net] }
+    ]
+}
+"""
+    let ws1 = parse_workspace_manifest(ws_bad, "workspace.blood") ?? { assert false; return }
+    assert !ws1.grants[0].source_declared
+    let b = empty_bundle("gcheck")
+    b.workspace = .Some(ws1)
+    let r = analyze_bundle(b)
+    let has_grant_rule = for f in r.findings { if f.rule_id == "BSBOM-GRANT-001" { break true } } else { false }
+    assert has_grant_rule
+
+    let ws_ok = """
+Workspace {
+    members: ["app"]
+    toolchain: "0.0.27"
+    grants: [
+        Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Net] }
+    ]
+}
+"""
+    let ws2 = parse_workspace_manifest(ws_ok, "workspace.blood") ?? { assert false; return }
+    assert ws2.grants[0].source_declared
+
+    let pkg_ffi = """
+Package {
+    name: "native_wrap"
+    version: "0.1.0"
+    caps: []
+    ffi: Ffi {
+        linux: {
+            archives: ["vendor/libdemo.a", "vendor/libhelper.a"]
+        }
+    }
+}
+"""
+    let pm = parse_package_manifest(pkg_ffi, "package.blood") ?? { assert false; return }
+    assert pm.has_ffi
+    assert pm.ffi_detail == "native_c_link"
+    assert pm.ffi_archives.len() == 2u64
+    assert pm.ffi_archives[0] == "vendor/libdemo.a"
+}
+
+test "CycloneDX 1.6 CBOM includes native OpenSSL binary symbols" {
+    let b = empty_bundle("natcbom")
+    b.binaries.push(BinInfo {
+        path: "app.so", format: "elf64", arch: "x86_64", sha256: "", size_bytes: 0u64,
+        imports: ["libssl.so.3"], exports: [], risk_symbols: ["SSL_CTX_new (crypto_native)"],
+        rpaths: [], interp: "", soname: "", min_glibc: "", isa_note: "",
+        has_rwx: false, is_pie: true, has_nx: true, has_aslr: true, has_adhoc_sig: false,
+        is_signed: false, wasm_import_count: 0u64, wasm_max_pages: .None, warnings: [],
+    })
+    let rep = analyze_bundle(b)
+    let cdx = emit_cyclonedx(rep, false)
+    assert cdx.contains("OpenSSL TLS (SSL_CTX_new)")
+    assert cdx.contains("native_openssl")
 }

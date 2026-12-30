@@ -107,6 +107,9 @@ pub fn all_rule_docs() -> Vec<RuleDoc> {
         RuleDoc { id: "BSBOM-REACH-001", title: "Sensitive sink reachable from public entrypoint", severity: "high",
             rationale: "A public or exported function reaches std.Unsafe, unaudited TLS/crypto, extern C FFI, process execution, or raw networking through the call graph.",
             remediation: "Inspect the shortest witness chain, isolate the sink behind an explicit capability boundary, or remove dead reachable paths." },
+        RuleDoc { id: "BSBOM-GRANT-001", title: "Root Grant omits source field", severity: "medium",
+            rationale: "Blood 0.0.27+ requires an explicit `source:` field on workspace root `Grant` entries to prevent ambiguous dependency authority.",
+            remediation: "Add `source: .Blood` / `.Git { ... }` / `.Path { ... }` to the root `Grant` entry in `workspace.blood`." },
     ]
 }
 

@@ -21,7 +21,7 @@ pub fn emit_sarif(report: ScanReport, pretty: bool) -> str {
     push_kv_key(mut out, "driver", false)
     out.push_byte(123u8)
     push_kv_str(mut out, "name", "blood-sbom", false)
-    push_kv_str(mut out, "version", "0.5.0", true)
+    push_kv_str(mut out, "version", "0.6.0", true)
     push_kv_str(mut out, "informationUri", "https://github.com/h4-labs/blood-sbom", true)
     push_kv_key(mut out, "rules", true)
     out.push_byte(91u8)

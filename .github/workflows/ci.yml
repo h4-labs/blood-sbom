@@ -57,6 +57,7 @@ jobs:
           python3 scripts/test_mcp_stdio.py ./blood-sbom
           ./blood-sbom fix-caps .
           ./blood-sbom reach . > /dev/null
+          ./blood-sbom gate . --exclude tests/fixtures --deny-unaudited-tls --deny-wasm-imports
           ./blood-sbom gate web/blood-sbom.wasm --deny-wasm-imports
 
       - name: Live Node.js WASM32 runtime check

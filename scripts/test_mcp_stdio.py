@@ -60,7 +60,7 @@ def main():
             # 1. initialize
             r1 = send_recv(proc, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
             assert r1["result"]["serverInfo"]["name"] == "blood-sbom", r1
-            assert r1["result"]["serverInfo"]["version"] == "0.5.0", r1
+            assert r1["result"]["serverInfo"]["version"] == "0.6.0", r1
 
             # 2. notification produces no response
             proc.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
@@ -95,16 +95,17 @@ def main():
                 "params": {"name": "sbom_explain_rule", "arguments": {"rule_id": "all"}},
             })
             all_docs = json.loads(r4b["result"]["content"][0]["text"])
-            assert len(all_docs) == 32, f"expected 32 rules, got {len(all_docs)}"
+            assert len(all_docs) == 33, f"expected 33 rules, got {len(all_docs)}"
 
-            # 7. sbom_scan (self-scan)
+            # 7. sbom_scan (self-scan with exclude="tests/fixtures")
             r5 = send_recv(proc, {
                 "jsonrpc": "2.0", "id": 5, "method": "tools/call",
-                "params": {"name": "sbom_scan", "arguments": {"path": REPO, "format": "cdx"}},
+                "params": {"name": "sbom_scan", "arguments": {"path": REPO, "format": "cdx", "exclude": "tests/fixtures"}},
             })
             assert not r5["result"]["isError"], r5
             cdx = json.loads(r5["result"]["content"][0]["text"])
             assert cdx["bomFormat"] == "CycloneDX" and cdx["specVersion"] == "1.6", cdx.get("bomFormat")
+            assert not any(c.get("name") in ("tls", "tls.io") for c in cdx["components"]), "exclude failed"
 
             # 8. sbom_least_privilege
             r6 = send_recv(proc, {
@@ -170,7 +171,7 @@ def main():
             proc.stdin.close()
             rc = proc.wait(timeout=10)
             assert rc == 0, f"mcp server exited {rc}, stderr={proc.stderr.read()}"
-            print("MCP STDIO OK: 14/14 checks passed (8 tools, 32 rules, reachability, fix-caps, CDX diff, OpenVEX, AST, ELF64, errors)")
+            print("MCP STDIO OK: 14/14 checks passed (8 tools, 33 rules, exclude, reachability, fix-caps, CDX/SPDX diff, errors)")
         finally:
             if proc.poll() is None:
                 proc.kill()

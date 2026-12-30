@@ -350,6 +350,7 @@ fn parse_dep_record(toks: [Tok], brace_pos: u64, test_only: bool) -> (DepSpec, u
 
 fn parse_grant_record(toks: [Tok], brace_pos: u64) -> (GrantRule, u64) {
     let via: Vec<str> = []
+    let source_declared = false
     let caps_declared = false
     let caps_mask: u16 = 0u16
     let allow_ffi = false
@@ -370,6 +371,19 @@ fn parse_grant_record(toks: [Tok], brace_pos: u64) -> (GrantRule, u64) {
                         i = next_i
                         continue
                     }
+                }
+                "source" => {
+                    source_declared = true
+                    if vpos < end && toks[vpos].kind == .LBrace {
+                        i = skip_balanced(toks, vpos, .LBrace, .RBrace)
+                        continue
+                    }
+                    if vpos < end && toks[vpos].kind == .Atom && vpos + 1u64 < end && toks[vpos + 1u64].kind == .LBrace {
+                        i = skip_balanced(toks, vpos + 1u64, .LBrace, .RBrace)
+                        continue
+                    }
+                    i = vpos + 1u64
+                    continue
                 }
                 "caps" => {
                     if vpos < end && toks[vpos].kind == .LBracket {
@@ -414,6 +428,7 @@ fn parse_grant_record(toks: [Tok], brace_pos: u64) -> (GrantRule, u64) {
     let g = GrantRule {
         via: via
         target: target
+        source_declared: source_declared
         caps_declared: caps_declared
         caps_mask: caps_mask
         allow_ffi: allow_ffi
@@ -505,6 +520,7 @@ pub fn parse_package_manifest(src: str, manifest_path: str) -> Option<PackageMan
     let test_caps_mask: u16 = 0u16
     let has_ffi = false
     let ffi_detail = ""
+    let ffi_archives: Vec<str> = []
     let deps: Vec<DepSpec> = []
     let test_deps: Vec<DepSpec> = []
     let grants: Vec<GrantRule> = []
@@ -549,27 +565,30 @@ pub fn parse_package_manifest(src: str, manifest_path: str) -> Option<PackageMan
                 }
                 "ffi" => {
                     has_ffi = true
-                    if vpos < end && toks[vpos].kind == .LBrace {
-                        let ffi_end = skip_balanced(toks, vpos, .LBrace, .RBrace)
+                    let ffi_start = if vpos < end && toks[vpos].kind == .LBrace {
+                        vpos
+                    } else if vpos < end && toks[vpos].kind == .Ident && vpos + 1u64 < end && toks[vpos + 1u64].kind == .LBrace {
+                        vpos + 1u64
+                    } else {
+                        0u64
+                    }
+                    if ffi_start > 0u64 {
+                        let ffi_end = skip_balanced(toks, ffi_start, .LBrace, .RBrace)
                         let has_c = false
-                        let fj = vpos + 1u64
+                        let fj = ffi_start + 1u64
                         while (fj < ffi_end) {
                             if toks[fj].kind == .Ident && (toks[fj].text == "c_sources" || toks[fj].text == "libs" || toks[fj].text == "common" || toks[fj].text == "linux" || toks[fj].text == "macos" || toks[fj].text == "windows" || toks[fj].text == "archives" || toks[fj].text == "links") {
                                 has_c = true
                             }
-                            fj += 1u64
-                        }
-                        ffi_detail = if has_c { "native_c_link" } else { "abi_symbols_only" }
-                        i = ffi_end
-                        continue
-                    }
-                    if vpos < end && toks[vpos].kind == .Ident && vpos + 1u64 < end && toks[vpos + 1u64].kind == .LBrace {
-                        let ffi_end = skip_balanced(toks, vpos + 1u64, .LBrace, .RBrace)
-                        let has_c = false
-                        let fj = vpos + 2u64
-                        while (fj < ffi_end) {
-                            if toks[fj].kind == .Ident && (toks[fj].text == "c_sources" || toks[fj].text == "libs" || toks[fj].text == "common" || toks[fj].text == "linux" || toks[fj].text == "macos" || toks[fj].text == "windows" || toks[fj].text == "archives" || toks[fj].text == "links") {
-                                has_c = true
+                            if toks[fj].kind == .Ident && toks[fj].text == "archives" && fj + 2u64 < ffi_end && toks[fj + 1u64].kind == .Colon && toks[fj + 2u64].kind == .LBracket {
+                                let (ars, next_fj) = parse_str_array(toks, fj + 2u64)
+                                for a in ars {
+                                    if a.len() > 0u64 && ffi_archives.len() < 128u64 {
+                                        ffi_archives.push(a.clone())
+                                    }
+                                }
+                                fj = next_fj
+                                continue
                             }
                             fj += 1u64
                         }
@@ -642,6 +661,7 @@ pub fn parse_package_manifest(src: str, manifest_path: str) -> Option<PackageMan
         test_caps_mask: test_caps_mask
         has_ffi: has_ffi
         ffi_detail: ffi_detail
+        ffi_archives: ffi_archives
         deps: deps
         test_deps: test_deps
         grants: grants

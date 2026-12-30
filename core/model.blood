@@ -152,6 +152,7 @@ pub struct DepSpec {
 pub struct GrantRule {
     pub via: Vec<str>
     pub target: str
+    pub source_declared: bool
     pub caps_declared: bool
     pub caps_mask: u16
     pub allow_ffi: bool
@@ -171,6 +172,7 @@ pub struct PackageManifest {
     pub test_caps_mask: u16
     pub has_ffi: bool
     pub ffi_detail: str
+    pub ffi_archives: Vec<str>
     pub deps: Vec<DepSpec>
     pub test_deps: Vec<DepSpec>
     pub grants: Vec<GrantRule>

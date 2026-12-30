@@ -99,11 +99,22 @@ fn absorb_blood_ast(mut bundle: ScanBundle, txt: str, path: str) -> (u16, u64, u
     (ast.observed_caps, fcount, pcount)
 }
 
+fn is_excluded(rel: str, excludes: [str]) -> bool {
+    for ex in excludes {
+        let clean = if ex.ends_with("/") && ex.len() > 1u64 { ex[0..ex.len() - 1u64].clone() } else { ex.clone() }
+        if clean.len() > 0u64 && (rel == clean || rel.starts_with("$clean/")) {
+            return true
+        }
+    }
+    false
+}
+
 pub fn scan_target(
     target_path: str,
     advisories_path: str,
     scan_sources: bool,
     max_src_files: u64,
+    excludes: [str] = [],
 ) -> Result<ScanReport, str> needs { std.sys.Fs } {
     let name = basename(target_path)
     let bundle = empty_bundle(name)
@@ -178,6 +189,7 @@ pub fn scan_target(
     for e in entries {
         let full = e.0.clone()
         let rel = e.1.clone()
+        if is_excluded(rel, excludes) { continue }
         let fname = basename(rel)
         if fname == "workspace.blood" {
             let txt = try { std.sys.Fs.read_text(full)? } catch { std.sys.IoError { .. } | std.Malformed { .. } => continue }
@@ -293,7 +305,7 @@ pub fn scan_target(
 
 fn print_usage() needs { std.sys.Stdio } {
     let msg = """
-blood-sbom 0.5.0 - Supply-chain SBOM, CBOM, OpenVEX, call-graph reachability, AST, archive & binary auditor
+blood-sbom 0.6.0 - Supply-chain SBOM, CBOM, OpenVEX, call-graph reachability, AST, archive & binary auditor
 
 Usage:
   blood-sbom scan [PATH] [options]        Scan a repo, file, binary, or archive (default PATH=.)
@@ -305,7 +317,7 @@ Usage:
   blood-sbom archive <FILE> [--pretty]    Inspect .tar, .tar.gz, .tar.zst, .zip, or Unix ar (.a) archive
   blood-sbom diff <BASE.json> <HEAD.json> Diff snapshots, CycloneDX 1.5–1.7, OR SPDX 3.0.1 JSON-LD
   blood-sbom gate [PATH] [policy flags]   Exit non-zero if policy gate, --policy, or --baseline fails
-  blood-sbom rules [--format json]        List all 32 BSBOM-* security and provenance rules
+  blood-sbom rules [--format json]        List all 33 BSBOM-* security and provenance rules
   blood-sbom explain <RULE_ID>            Show rationale and remediation for a rule ID
   blood-sbom mcp                          Run read-only JSON-RPC 2.0 MCP server on stdio (8 tools)
   blood-sbom version                      Print version
@@ -316,6 +328,7 @@ Options:
   --advisories FILE         Path to blood-advisories.json or OSV v1.6 JSON
   --policy FILE             Declarative JSON OrgPolicy file for gate/scan/bin/archive
   --baseline FILE           SARIF 2.1.0 baseline file (suppresses previously seen partialFingerprints)
+  --exclude PREFIX          Skip relative paths matching PREFIX (repeatable, e.g. --exclude tests/fixtures)
   --today YYYY-MM-DD        Reference date for policy allow_exceptions expiry (default: fail-closed)
   --pretty                  Pretty-print JSON output
   --no-source-scan          Skip scanning .blood source files (manifests/lockfiles/binaries only)
@@ -382,6 +395,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let adv_path = ""
     let policy_path = ""
     let baseline_path = ""
+    let excludes: Vec<str> = []
     let today_date = "9999-12-31"
     let pretty = false
     let scan_sources = true
@@ -427,6 +441,11 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
                 baseline_path = args[i + 1u64].clone()
                 i += 2u64
             }
+            "--exclude" => {
+                if i + 1u64 >= args.len() { std.sys.Stdio.eprintln("blood-sbom: --exclude requires a path prefix"); return 2u8 }
+                excludes.push(args[i + 1u64].clone())
+                i += 2u64
+            }
             "--today" => {
                 if i + 1u64 >= args.len() { std.sys.Stdio.eprintln("blood-sbom: --today requires YYYY-MM-DD"); return 2u8 }
                 today_date = args[i + 1u64].clone()
@@ -466,7 +485,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
 
     if cmd == "reach" {
         let target = if positionals.len() > 0u64 { positionals[0].clone() } else { "." }
-        let rep = match scan_target(target, adv_path, true, 2048u64) {
+        let rep = match scan_target(target, adv_path, true, 2048u64, excludes.view_of()) {
             .Ok(r) => r
             .Err(e) => { std.sys.Stdio.eprintln("blood-sbom: $e"); return 1u8 }
         }
@@ -476,7 +495,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
 
     if cmd == "fix-caps" {
         let target = if positionals.len() > 0u64 { positionals[0].clone() } else { "." }
-        let rep = match scan_target(target, adv_path, true, 2048u64) {
+        let rep = match scan_target(target, adv_path, true, 2048u64, excludes.view_of()) {
             .Ok(r) => r
             .Err(e) => { std.sys.Stdio.eprintln("blood-sbom: $e"); return 1u8 }
         }
@@ -603,7 +622,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
 
     if cmd == "scan" || cmd == "vex" || cmd == "graph" || cmd == "gate" {
         let target = if positionals.len() > 0u64 { positionals[0].clone() } else { "." }
-        let raw_rep = match scan_target(target, adv_path, scan_sources, 2048u64) {
+        let raw_rep = match scan_target(target, adv_path, scan_sources, 2048u64, excludes.view_of()) {
             .Ok(r) => r
             .Err(e) => { std.sys.Stdio.eprintln("blood-sbom: $e"); return 1u8 }
         }

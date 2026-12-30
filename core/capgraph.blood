@@ -93,6 +93,11 @@ pub fn analyze_bundle(bundle: ScanBundle) -> ScanReport {
                         evidence: pkg.ffi_detail.clone()
                     })
                 } else {
+                    let ev = if pkg.ffi_archives.len() > 0u64 {
+                        "${pkg.ffi_detail} archives=${std.text.join(pkg.ffi_archives, ",")}"
+                    } else {
+                        pkg.ffi_detail.clone()
+                    }
                     findings.push(Finding {
                         rule_id: "BSBOM-FFI-001"
                         severity: .High
@@ -100,7 +105,7 @@ pub fn analyze_bundle(bundle: ScanBundle) -> ScanReport {
                         component: pkg.name.clone()
                         file: pkg.manifest_path.clone()
                         line: 1u64
-                        evidence: pkg.ffi_detail.clone()
+                        evidence: ev
                     })
                 }
             }
@@ -218,13 +223,26 @@ pub fn analyze_bundle(bundle: ScanBundle) -> ScanReport {
         }
     }
 
-    // 3. Apply workspace + package grants (recording grant_chain & checking allow_ffi grants)
+    // 3. Apply workspace + package grants (recording grant_chain & checking allow_ffi / Blood 0.0.27 source:)
+    let ws_grant_count = ws_grants.len()
     let all_grants: Vec<GrantRule> = ws_grants
     for pkg in bundle.packages {
         for g in pkg.grants { all_grants.push(g.clone()) }
     }
-    for g in all_grants {
+    for gi in 0..all_grants.len() {
+        let g = all_grants[gi]
         let chain = std.text.join(g.via, " -> ")
+        if gi < ws_grant_count && !g.source_declared {
+            findings.push(Finding {
+                rule_id: "BSBOM-GRANT-001"
+                severity: .Medium
+                message: "Workspace root Grant ($chain) omits `source:` (required by Blood 0.0.27+)"
+                component: g.target.clone()
+                file: "workspace.blood"
+                line: 1u64
+                evidence: chain.clone()
+            })
+        }
         match idx_map.get_cloned_str(g.target.clone()) {
             .Some(pos) => {
                 nodes[pos].grant_chain = chain.clone()
