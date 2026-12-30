@@ -3,75 +3,269 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>blood-sbom — Offline Supply-Chain & Binary Inspector</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' blob:; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self';">
+<title>blood-sbom 0.4.0 — Offline Supply-Chain, Archive & Binary Workbench</title>
 <style>
   :root {
-    --bg: #0d1117; --panel: #161b22; --border: #30363d;
-    --fg: #e6edf3; --muted: #8b949e; --accent: #e5484d;
-    --ok: #3fb950; --warn: #d29922; --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    --bg: #0b0f14; --panel: #121820; --panel2: #18202b; --border: #2a3441;
+    --fg: #e6edf3; --muted: #8b98a5; --accent: #e5484d; --blue: #3b82f6;
+    --ok: #3fb950; --warn: #d29922; --crit: #ff5c6c; --info: #60a5fa;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   }
   * { box-sizing: border-box; }
-  body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--fg); }
-  header { padding: 20px 24px; border-bottom: 1px solid var(--border); display: flex; gap: 16px; align-items: center; flex-wrap: wrap; }
+  body { margin: 0; font-family: system-ui, -apple-system, Segoe UI, sans-serif; background: var(--bg); color: var(--fg); line-height: 1.45; }
+  header { padding: 16px 24px; border-bottom: 1px solid var(--border); display: flex; gap: 12px; align-items: center; flex-wrap: wrap; background: var(--panel); }
   header h1 { margin: 0; font-size: 18px; letter-spacing: .2px; }
-  .badge { font-family: var(--mono); font-size: 11px; padding: 3px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--ok); }
-  main { max-width: 1100px; margin: 24px auto; padding: 0 20px; display: grid; gap: 16px; }
-  .drop { border: 2px dashed var(--border); border-radius: 10px; padding: 32px; text-align: center; background: var(--panel); cursor: pointer; }
-  .drop.active { border-color: var(--accent); }
-  .controls { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
-  select, button { background: var(--panel); color: var(--fg); border: 1px solid var(--border); border-radius: 6px; padding: 8px 12px; font-family: var(--mono); font-size: 13px; cursor: pointer; }
+  .ver { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+  .badge { font-family: var(--mono); font-size: 11px; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--border); background: var(--panel2); color: var(--ok); }
+  .badge.err { color: var(--crit); }
+  .badge.warn { color: var(--warn); }
+  .badge.info { color: var(--info); }
+  .badge.muted { color: var(--muted); }
+  .spacer { flex: 1; }
+  main { max-width: 1280px; margin: 20px auto; padding: 0 20px 48px; display: grid; gap: 16px; }
+  .drop { border: 2px dashed var(--border); border-radius: 10px; padding: 22px 24px; text-align: center; background: var(--panel); cursor: pointer; transition: border-color .15s; }
+  .drop:hover, .drop.active { border-color: var(--accent); }
+  .drop small { display: block; margin-top: 6px; color: var(--muted); font-family: var(--mono); font-size: 11px; }
+  nav.tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+  nav.tabs button { background: transparent; border: none; border-bottom: 2px solid transparent; color: var(--muted); padding: 10px 14px; font-size: 13px; cursor: pointer; font-weight: 600; border-radius: 0; }
+  nav.tabs button.active { color: var(--fg); border-bottom-color: var(--accent); }
+  .hidden { display: none !important; }
+  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+  .kpi { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 14px; }
+  .kpi .lbl { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .5px; }
+  .kpi .val { font-family: var(--mono); font-size: 24px; font-weight: 700; margin-top: 4px; }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 16px; }
+  .card h2 { margin: 0 0 12px; font-size: 14px; text-transform: uppercase; letter-spacing: .5px; color: var(--muted); }
+  .caps-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 8px; }
+  .cap-chip { font-family: var(--mono); font-size: 12px; padding: 8px 10px; border-radius: 6px; border: 1px solid var(--border); background: var(--panel2); display: flex; justify-content: space-between; align-items: center; }
+  .cap-chip.used { border-color: #2f5b3a; background: #122618; color: #7ee787; }
+  .cap-chip.over { border-color: #6b4e16; background: #261d0b; color: #e3b341; }
+  .cap-chip.decl { border-color: #284b7a; background: #111d2e; color: #79c0ff; }
+  .controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  input[type="text"], select, button { background: var(--panel2); color: var(--fg); border: 1px solid var(--border); border-radius: 6px; padding: 7px 11px; font-family: var(--mono); font-size: 12px; }
+  button { cursor: pointer; }
   button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
-  pre { margin: 0; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 16px; overflow: auto; max-height: 62vh; font-family: var(--mono); font-size: 12px; line-height: 1.5; }
+  button.pill.active { border-color: var(--accent); color: #fff; background: #3b181b; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { color: var(--muted); font-family: var(--mono); font-size: 11px; text-transform: uppercase; background: var(--panel2); }
+  td.mono { font-family: var(--mono); word-break: break-word; }
+  .sev { font-family: var(--mono); font-size: 10px; text-transform: uppercase; padding: 2px 6px; border-radius: 4px; font-weight: 700; display: inline-block; }
+  .sev-critical { background: #49161b; color: #ff8e98; border: 1px solid #8a232d; }
+  .sev-high { background: #432018; color: #ffa687; border: 1px solid #7d3622; }
+  .sev-medium { background: #3a2d0f; color: #f0c659; border: 1px solid #6e5519; }
+  .sev-low { background: #16293d; color: #7db4f0; border: 1px solid #284e75; }
+  .sev-info { background: #1f262e; color: #9eaab6; border: 1px solid #35404d; }
+  pre { margin: 0; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 14px; overflow: auto; max-height: 60vh; font-family: var(--mono); font-size: 12px; line-height: 1.45; white-space: pre-wrap; word-break: break-word; }
+  .graph-wrap { display: grid; grid-template-columns: 1fr 290px; gap: 12px; }
+  @media (max-width: 900px) { .graph-wrap { grid-template-columns: 1fr; } }
+  #graph-svg { width: 100%; height: 480px; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; cursor: grab; display: block; }
+  #graph-svg:active { cursor: grabbing; }
+  .diff-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
   .status { font-family: var(--mono); font-size: 12px; color: var(--muted); }
+  .empty { padding: 28px; text-align: center; color: var(--muted); font-family: var(--mono); font-size: 12px; }
+  .scroll-x { overflow-x: auto; }
 </style>
 </head>
 <body>
 <header>
   <h1>blood-sbom</h1>
+  <span class="ver">v0.4.0 · Blood 0.0.27</span>
   <span class="badge" id="wasm-badge">loading wasm…</span>
-  <span class="badge">0 host imports · 100% offline</span>
+  <span class="badge info">0 host imports · 100% offline</span>
+  <span class="spacer"></span>
+  <span class="status" id="status">Zero bytes leave your browser.</span>
 </header>
 <main>
   <div class="drop" id="drop">
-    <div><strong>Drop a file here</strong> or click to select</div>
-    <div class="status" style="margin-top:6px">Supports: <code>package.blood</code>, <code>workspace.blood</code>, <code>package.lock</code>, <code>thorn.lock</code>, <code>.blood</code>, <code>.wasm</code>, ELF64, Mach-O 64, PE32/PE32+</div>
+    <div><strong>Drop a Blood file, binary, archive, or SBOM snapshot</strong> (or click to browse)</div>
+    <small>package.blood · workspace.blood · package.lock · thorn.lock · .blood · ELF64 · Mach-O 64 · PE32/PE32+ · .wasm · .tar/.tar.gz/.tar.zst/.zip/.a · blood-sbom JSON · CycloneDX 1.5–1.7</small>
     <input type="file" id="file-input" hidden>
   </div>
-  <div class="controls">
-    <label for="fmt" class="status">Format:</label>
-    <select id="fmt">
-      <option value="cdx">CycloneDX 1.6 (JSON)</option>
-      <option value="spdx">SPDX 3.0.1 (JSON-LD)</option>
-      <option value="vex">OpenVEX v0.2.0 (JSON)</option>
-      <option value="sarif">SARIF 2.1.0 (JSON)</option>
-      <option value="json">Snapshot (JSON)</option>
-      <option value="md">Markdown</option>
-      <option value="mermaid">Mermaid Graph</option>
-      <option value="dot">Graphviz DOT</option>
-    </select>
-    <button class="primary" id="download-btn" disabled>Download output</button>
-    <span class="status" id="status">Zero bytes leave your browser.</span>
-  </div>
-  <pre id="out">Load a file to inspect it locally with blood-sbom.wasm…</pre>
+
+  <nav class="tabs" id="tabs">
+    <button data-tab="overview" class="active">Overview</button>
+    <button data-tab="graph">Capability Graph</button>
+    <button data-tab="findings">Findings</button>
+    <button data-tab="artifacts">Binaries & Archives</button>
+    <button data-tab="vex">OpenVEX</button>
+    <button data-tab="diff">SBOM Diff</button>
+    <button data-tab="raw">Raw Output</button>
+  </nav>
+
+  <section id="tab-overview">
+    <div class="kpis" id="kpi-grid"></div>
+    <div class="card" style="margin-top:16px">
+      <h2>Least-Privilege Capability Matrix (10 Blood Host Capabilities)</h2>
+      <div class="caps-grid" id="caps-matrix"></div>
+      <div class="status" id="caps-legend" style="margin-top:10px">Green: declared &amp; observed · Amber: declared, not observed (over-privileged candidate) · Blue: effective via dependency</div>
+    </div>
+    <div class="card" style="margin-top:16px">
+      <h2>Export Formats (rendered locally by blood-sbom.wasm)</h2>
+      <div class="controls" id="quick-exports">
+        <button data-fmt="cdx">CycloneDX 1.6</button>
+        <button data-fmt="spdx">SPDX 3.0.1</button>
+        <button data-fmt="vex">OpenVEX v0.2.0</button>
+        <button data-fmt="sarif">SARIF 2.1.0</button>
+        <button data-fmt="json">Snapshot JSON</button>
+        <button data-fmt="md">Markdown</button>
+        <button data-fmt="mermaid">Mermaid</button>
+        <button data-fmt="dot">Graphviz DOT</button>
+      </div>
+    </div>
+  </section>
+
+  <section id="tab-graph" class="hidden">
+    <div class="card">
+      <div class="controls" style="margin-bottom:10px">
+        <input type="text" id="graph-search" placeholder="Highlight node…">
+        <button id="graph-reset">Reset view</button>
+        <span class="status">Scroll to zoom · Drag background to pan · Click node for details</span>
+      </div>
+      <div class="graph-wrap">
+        <svg id="graph-svg" viewBox="0 0 900 480"></svg>
+        <div class="card" id="node-detail" style="background:var(--bg)">
+          <h2>Node Inspector</h2>
+          <div class="empty">Select a node in the graph</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="tab-findings" class="hidden">
+    <div class="card">
+      <div class="controls" style="margin-bottom:12px">
+        <button class="pill active" data-sev="all">All</button>
+        <button class="pill" data-sev="critical">Critical</button>
+        <button class="pill" data-sev="high">High</button>
+        <button class="pill" data-sev="medium">Medium</button>
+        <button class="pill" data-sev="low">Low</button>
+        <button class="pill" data-sev="info">Info</button>
+        <input type="text" id="finding-search" placeholder="Filter rule, component, path…" style="flex:1;min-width:180px">
+      </div>
+      <div class="scroll-x">
+        <table>
+          <thead><tr><th>Severity</th><th>Rule</th><th>Component</th><th>Location</th><th>Message</th></tr></thead>
+          <tbody id="findings-body"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section id="tab-artifacts" class="hidden">
+    <div class="card">
+      <h2>Binaries (ELF64 / Mach-O 64 / PE32/PE32+ / WASM32)</h2>
+      <div class="scroll-x">
+        <table>
+          <thead><tr><th>Path</th><th>Format / Arch</th><th>Hardening</th><th>Imports / Exports</th><th>Risk Symbols</th><th>SHA-256</th></tr></thead>
+          <tbody id="bins-body"></tbody>
+        </table>
+      </div>
+    </div>
+    <div class="card" style="margin-top:16px">
+      <h2>Archives (TAR / TAR.GZ / TAR.ZST / ZIP / Unix ar .a)</h2>
+      <div class="scroll-x">
+        <table>
+          <thead><tr><th>Path</th><th>Format</th><th>Entries</th><th>Uncompressed</th><th>ar Symbols</th><th>Nested Bins</th><th>Warnings</th></tr></thead>
+          <tbody id="arch-body"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section id="tab-vex" class="hidden">
+    <div class="card">
+      <h2>OpenVEX Statements</h2>
+      <div class="scroll-x">
+        <table>
+          <thead><tr><th>Advisory</th><th>Status</th><th>Product</th><th>Justification / Impact</th></tr></thead>
+          <tbody id="vex-body"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section id="tab-diff" class="hidden">
+    <div class="card">
+      <h2>Client-Side SBOM Diff (blood-sbom snapshot OR CycloneDX 1.5–1.7 JSON)</h2>
+      <div class="diff-grid" style="margin-bottom:12px">
+        <div class="drop" id="diff-base-drop"><strong>Base SBOM</strong><small id="diff-base-lbl">Drop or click (.json)</small><input type="file" id="diff-base-in" accept=".json" hidden></div>
+        <div class="drop" id="diff-head-drop"><strong>Head SBOM</strong><small id="diff-head-lbl">Drop or click (.json)</small><input type="file" id="diff-head-in" accept=".json" hidden></div>
+      </div>
+      <div id="diff-out"><div class="empty">Load both Base and Head JSON files to compute capability &amp; dependency drift locally.</div></div>
+    </div>
+  </section>
+
+  <section id="tab-raw" class="hidden">
+    <div class="card">
+      <div class="controls" style="margin-bottom:10px">
+        <label for="fmt" class="status">Format:</label>
+        <select id="fmt">
+          <option value="cdx">CycloneDX 1.6 (JSON)</option>
+          <option value="spdx">SPDX 3.0.1 (JSON-LD)</option>
+          <option value="vex">OpenVEX v0.2.0 (JSON)</option>
+          <option value="sarif">SARIF 2.1.0 (JSON)</option>
+          <option value="json">Snapshot (JSON)</option>
+          <option value="md">Markdown</option>
+          <option value="mermaid">Mermaid Graph</option>
+          <option value="dot">Graphviz DOT</option>
+        </select>
+        <button class="primary" id="download-btn" disabled>Download</button>
+        <button id="copy-btn" disabled>Copy</button>
+      </div>
+      <pre id="out">Load a file to inspect it locally with blood-sbom.wasm…</pre>
+    </div>
+  </section>
 </main>
 <script>
 (() => {
+  const CAPS = [
+    ["Clock", 64], ["Db", 256], ["Env", 8], ["Fs", 1], ["Net", 2],
+    ["Process", 4], ["Random", 128], ["Scheduler", 512], ["Stdio", 16], ["Tty", 32],
+  ];
+  const SVG_NS = "http://www.w3.org/2000/svg";
+  const enc = new TextEncoder();
+  const dec = new TextDecoder();
+
   let wasm = null;
   let lastBytes = null;
   let lastName = "";
   let lastText = "";
-  const enc = new TextEncoder();
-  const dec = new TextDecoder();
+  let currentReport = null;
+  let activeSev = "all";
+  let diffBase = null;
+  let diffHead = null;
+  let gState = { tx: 0, ty: 0, scale: 1 };
 
-  const badge = document.getElementById("wasm-badge");
-  const statusEl = document.getElementById("status");
-  const outEl = document.getElementById("out");
-  const fmtEl = document.getElementById("fmt");
-  const dropEl = document.getElementById("drop");
-  const fileInput = document.getElementById("file-input");
-  const dlBtn = document.getElementById("download-btn");
+  const $ = (id) => document.getElementById(id);
+  const el = (tag, cls, text) => {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined && text !== null) n.textContent = String(text);
+    return n;
+  };
+  const svgEl = (tag, attrs) => {
+    const n = document.createElementNS(SVG_NS, tag);
+    for (const [k, v] of Object.entries(attrs || {})) n.setAttribute(k, String(v));
+    return n;
+  };
+  const clear = (node) => { while (node.firstChild) node.removeChild(node.firstChild); };
+  const capMaskFromStr = (s) => {
+    if (!s || s === "none" || s === "undeclared") return 0;
+    let m = 0;
+    for (const tok of s.split(",")) {
+      const t = tok.trim();
+      for (const [nm, bit] of CAPS) if (nm === t) m |= bit;
+    }
+    return m;
+  };
+  const capStrFromMask = (m) => {
+    const xs = CAPS.filter(([, b]) => (m & b) !== 0).map(([n]) => n);
+    return xs.length ? xs.join(",") : "none";
+  };
 
-  async function init() {
+  async function initWasm() {
     try {
       const resp = await fetch("./blood-sbom.wasm");
       const raw = await resp.arrayBuffer();
@@ -81,78 +275,468 @@
       const inst = await WebAssembly.instantiate(mod, {});
       wasm = inst.exports;
       if (typeof wasm.__wasm_call_ctors === "function") wasm.__wasm_call_ctors();
-      badge.textContent = "ready (" + (raw.byteLength / 1024).toFixed(1) + " KiB wasm)";
+      $("wasm-badge").textContent = "ready (" + (raw.byteLength / 1024).toFixed(1) + " KiB wasm)";
     } catch (err) {
-      badge.textContent = "wasm error";
-      badge.style.color = "#f85149";
-      statusEl.textContent = String(err);
+      $("wasm-badge").textContent = "wasm unavailable (JSON mode)";
+      $("wasm-badge").classList.add("warn");
+      $("status").textContent = String(err);
     }
   }
 
-  function runScan() {
-    if (!wasm || !lastBytes) return;
-    const fnameBytes = enc.encode(lastName);
-    const fmtBytes = enc.encode(fmtEl.value);
-    const inPtr = wasm.blood_alloc(Math.max(1, lastBytes.length), 16) >>> 0;
+  function wasmScan(bytes, filename, fmt) {
+    const fnameBytes = enc.encode(filename);
+    const fmtBytes = enc.encode(fmt);
+    const inPtr = wasm.blood_alloc(Math.max(1, bytes.length), 16) >>> 0;
     const fnPtr = wasm.blood_alloc(Math.max(1, fnameBytes.length), 16) >>> 0;
     const fmPtr = wasm.blood_alloc(Math.max(1, fmtBytes.length), 16) >>> 0;
-    let outCap = Math.max(65536, lastBytes.length * 4);
+    let outCap = Math.max(65536, bytes.length * 4);
     let outPtr = wasm.blood_alloc(outCap, 16) >>> 0;
     try {
-      new Uint8Array(wasm.memory.buffer, inPtr, lastBytes.length).set(lastBytes);
+      new Uint8Array(wasm.memory.buffer, inPtr, bytes.length).set(bytes);
       new Uint8Array(wasm.memory.buffer, fnPtr, fnameBytes.length).set(fnameBytes);
       new Uint8Array(wasm.memory.buffer, fmPtr, fmtBytes.length).set(fmtBytes);
-      let written = wasm.bsbom_scan(inPtr, lastBytes.length, fnPtr, fnameBytes.length, fmPtr, fmtBytes.length, outPtr, outCap);
+      let written = wasm.bsbom_scan(inPtr, bytes.length, fnPtr, fnameBytes.length, fmPtr, fmtBytes.length, outPtr, outCap);
       if (written < 0) {
         const needed = -written;
         wasm.blood_free(outPtr, outCap);
         outCap = needed + 64;
         outPtr = wasm.blood_alloc(outCap, 16) >>> 0;
-        written = wasm.bsbom_scan(inPtr, lastBytes.length, fnPtr, fnameBytes.length, fmPtr, fmtBytes.length, outPtr, outCap);
+        written = wasm.bsbom_scan(inPtr, bytes.length, fnPtr, fnameBytes.length, fmPtr, fmtBytes.length, outPtr, outCap);
       }
-      if (written < 0) throw new Error("scan output buffer exhausted");
-      const view = new Uint8Array(wasm.memory.buffer, outPtr, written);
-      lastText = dec.decode(view);
-      if (fmtEl.value !== "md" && fmtEl.value !== "mermaid" && fmtEl.value !== "dot") {
-        try { lastText = JSON.stringify(JSON.parse(lastText), null, 2); } catch {}
-      }
-      outEl.textContent = lastText;
-      statusEl.textContent = "Scanned " + lastName + " (" + lastBytes.length + " B) -> " + written + " B output locally.";
-      dlBtn.disabled = false;
+      if (written < 0) throw new Error("wasm output buffer exhausted");
+      return dec.decode(new Uint8Array(wasm.memory.buffer, outPtr, written));
     } finally {
-      wasm.blood_free(inPtr, Math.max(1, lastBytes.length));
+      wasm.blood_free(inPtr, Math.max(1, bytes.length));
       wasm.blood_free(fnPtr, Math.max(1, fnameBytes.length));
       wasm.blood_free(fmPtr, Math.max(1, fmtBytes.length));
       wasm.blood_free(outPtr, outCap);
     }
   }
 
+  function normalizeSbom(obj) {
+    if (obj && obj.schema === "blood-sbom-snapshot/v1") return obj;
+    if (obj && obj.bomFormat === "CycloneDX") {
+      const meta = (obj.metadata && obj.metadata.component) || {};
+      const props = (xs) => Object.fromEntries((xs || []).map((p) => [p.name, p.value]));
+      const mp = props(meta.properties);
+      const nodes = [];
+      const binaries = [];
+      const archives = [];
+      for (const c of obj.components || []) {
+        const cp = props(c.properties);
+        if (c.type === "file" && cp["archive:format"]) {
+          archives.push({
+            path: c.name, format: cp["archive:format"],
+            entry_count: Number(cp["archive:entry_count"] || 0),
+            total_uncompressed: Number(cp["archive:total_uncompressed"] || 0),
+            ar_symbol_count: Number(cp["archive:ar_symbol_count"] || 0),
+            nested_binary_count: Number(cp["archive:nested_binary_count"] || 0),
+            warnings: cp["archive:truncated"] === "true" ? ["truncated"] : [],
+          });
+        } else if (c.type === "file") {
+          binaries.push({
+            path: c.name, format: cp["binary:format"] || "file", arch: cp["binary:arch"] || "",
+            sha256: (c.hashes && c.hashes[0] && c.hashes[0].content) || "",
+            has_rwx: cp["binary:rwx"] === "true", is_pie: cp["binary:pie"] === "true",
+            has_nx: cp["binary:nx"] === "true", has_aslr: cp["binary:aslr"] === "true",
+            min_glibc: cp["binary:min_glibc"] || "", isa_note: cp["binary:isa"] || "",
+            imports: cp["binary:imports"] ? cp["binary:imports"].split(",").filter(Boolean) : [],
+            exports: [],
+            risk_symbols: cp["binary:risk_symbols"] ? cp["binary:risk_symbols"].split(",").filter(Boolean) : [],
+            wasm_import_count: Number(cp["wasm:import_count"] || 0),
+          });
+        } else {
+          nodes.push({
+            name: c.name, kind: cp["blood:kind"] || c.type, version: c.version || "0.0.0",
+            purl: c.purl || "", commit: cp["blood:commit"] || "",
+            declared_caps: capMaskFromStr(cp["blood:declared_caps"]),
+            effective_caps: capMaskFromStr(cp["blood:effective_caps"]),
+            allow_ffi: cp["blood:allow_ffi"] === "true", has_ffi: cp["blood:has_ffi"] === "true",
+            uses_unaudited_crypto: cp["blood:unaudited_crypto"] === "true",
+            uses_unaudited_tls: cp["blood:unaudited_tls"] === "true",
+            test_only: c.scope === "excluded", deps: [],
+          });
+        }
+      }
+      const refToName = {};
+      for (const c of obj.components || []) if (c["bom-ref"]) refToName[c["bom-ref"]] = c.name;
+      const nodeMap = Object.fromEntries(nodes.map((n) => [n.name, n]));
+      for (const d of obj.dependencies || []) {
+        const src = nodeMap[refToName[d.ref]];
+        if (src) src.deps = (d.dependsOn || []).map((r) => refToName[r]).filter(Boolean);
+      }
+      return {
+        schema: "blood-sbom-snapshot/v1",
+        root_name: meta.name || "cyclonedx",
+        root_version: meta.version || "0.0.0",
+        toolchain: mp["blood:toolchain"] || "",
+        total_effective_caps: capMaskFromStr(mp["blood:effective_caps"]),
+        effective_caps_summary: mp["blood:effective_caps"] || "none",
+        observed_caps: capMaskFromStr(mp["blood:observed_caps"]),
+        recommended_caps: capMaskFromStr(mp["blood:recommended_caps"]),
+        fn_count: Number(mp["blood:fn_count"] || 0),
+        pub_fn_count: Number(mp["blood:pub_fn_count"] || 0),
+        has_cycles: mp["blood:has_cycles"] === "true",
+        nodes, binaries, archives, findings: [],
+        vex: (obj.vulnerabilities || []).map((v) => ({
+          advisory_id: v.id, status: (v.analysis && v.analysis.state) || "",
+          product_ref: (v.affects && v.affects[0] && v.affects[0].ref) || "",
+          impact_statement: (v.analysis && v.analysis.detail) || v.description || "",
+        })),
+      };
+    }
+    return null;
+  }
+
+  function renderAll() {
+    const r = currentReport;
+    if (!r) return;
+    renderOverview(r);
+    renderGraph(r);
+    renderFindings(r);
+    renderArtifacts(r);
+    renderVex(r);
+  }
+
+  function renderOverview(r) {
+    const grid = $("kpi-grid");
+    clear(grid);
+    const crit = (r.findings || []).filter((f) => f.severity === "critical" || f.severity === "high").length;
+    const kpis = [
+      ["Root", r.root_name || "-"],
+      ["Toolchain", r.toolchain || "unpinned"],
+      ["Components", (r.nodes || []).length],
+      ["Findings (C/H)", `${(r.findings || []).length} (${crit})`],
+      ["Binaries / Arch", `${(r.binaries || []).length} / ${(r.archives || []).length}`],
+      ["Functions (pub)", `${r.fn_count || 0} (${r.pub_fn_count || 0})`],
+      ["Effective Caps", r.effective_caps_summary || capStrFromMask(r.total_effective_caps || 0)],
+      ["Observed Caps", r.observed_caps_summary || capStrFromMask(r.observed_caps || 0)],
+    ];
+    for (const [lbl, val] of kpis) {
+      const box = el("div", "kpi");
+      box.appendChild(el("div", "lbl", lbl));
+      const v = el("div", "val", val);
+      if (String(val).length > 14) v.style.fontSize = "14px";
+      box.appendChild(v);
+      grid.appendChild(box);
+    }
+
+    const mat = $("caps-matrix");
+    clear(mat);
+    const eff = r.total_effective_caps || 0;
+    const obs = r.observed_caps || 0;
+    for (const [name, bit] of CAPS) {
+      const hasE = (eff & bit) !== 0;
+      const hasO = (obs & bit) !== 0;
+      let cls = "cap-chip";
+      let tag = "-";
+      if (hasE && hasO) { cls += " used"; tag = "used"; }
+      else if (hasE && r.fn_count > 0 && !hasO) { cls += " over"; tag = "excess?"; }
+      else if (hasE) { cls += " decl"; tag = "active"; }
+      else if (hasO) { cls += " used"; tag = "obs"; }
+      const chip = el("div", cls);
+      chip.appendChild(el("span", "", name));
+      chip.appendChild(el("span", "", tag));
+      mat.appendChild(chip);
+    }
+  }
+
+  function renderGraph(r) {
+    const svg = $("graph-svg");
+    clear(svg);
+    const nodes = r.nodes || [];
+    if (!nodes.length) {
+      svg.appendChild(svgEl("text", { x: 450, y: 240, fill: "#8b98a5", "text-anchor": "middle", "font-family": "monospace" })).textContent = "No dependency nodes in current report.";
+      return;
+    }
+    const q = ($("graph-search").value || "").toLowerCase();
+    const vp = svgEl("g", { id: "g-vp", transform: `translate(${gState.tx},${gState.ty}) scale(${gState.scale})` });
+    const cols = Math.max(1, Math.ceil(Math.sqrt(nodes.length)));
+    const pos = {};
+    nodes.forEach((n, i) => {
+      const cx = i % cols;
+      const cy = Math.floor(i / cols);
+      pos[n.name] = { x: 90 + cx * 210, y: 65 + cy * 90 };
+    });
+    for (const n of nodes) {
+      const p1 = pos[n.name];
+      for (const d of n.deps || []) {
+        const p2 = pos[d];
+        if (!p2) continue;
+        vp.appendChild(svgEl("line", { x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y, stroke: "#3b4757", "stroke-width": 1.4, "stroke-opacity": 0.75 }));
+      }
+    }
+    for (const n of nodes) {
+      const p = pos[n.name];
+      const match = !q || n.name.toLowerCase().includes(q);
+      const fill = n.uses_unaudited_tls || n.allow_ffi ? "#49161b"
+        : n.uses_unaudited_crypto || n.has_ffi ? "#3a2d0f"
+        : (n.effective_caps || 0) === 0 ? "#122618" : "#132238";
+      const stroke = n.uses_unaudited_tls || n.allow_ffi ? "#e5484d"
+        : n.uses_unaudited_crypto || n.has_ffi ? "#d29922"
+        : (n.effective_caps || 0) === 0 ? "#3fb950" : "#3b82f6";
+      const g = svgEl("g", { transform: `translate(${p.x - 80},${p.y - 22})`, style: `cursor:pointer;opacity:${match ? 1 : 0.22}` });
+      g.appendChild(svgEl("rect", { width: 160, height: 44, rx: 7, fill, stroke, "stroke-width": 1.5 }));
+      const lbl = svgEl("text", { x: 80, y: 18, fill: "#e6edf3", "font-size": 11, "font-family": "monospace", "text-anchor": "middle" });
+      lbl.textContent = n.name.length > 18 ? n.name.slice(0, 17) + "…" : n.name;
+      g.appendChild(lbl);
+      const sub = svgEl("text", { x: 80, y: 34, fill: "#8b98a5", "font-size": 9, "font-family": "monospace", "text-anchor": "middle" });
+      sub.textContent = capStrFromMask(n.effective_caps || 0).slice(0, 22);
+      g.appendChild(sub);
+      g.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        const box = $("node-detail");
+        clear(box);
+        box.appendChild(el("h2", "", n.name));
+        const rows = [
+          ["Kind", n.kind], ["Version", n.version], ["Effective caps", capStrFromMask(n.effective_caps || 0)],
+          ["Declared caps", n.declared_caps_known ? capStrFromMask(n.declared_caps || 0) : "undeclared"],
+          ["FFI / allow_ffi", `${!!n.has_ffi} / ${!!n.allow_ffi}`],
+          ["Unaudited TLS", String(!!n.uses_unaudited_tls)],
+          ["Unaudited crypto", String(!!n.uses_unaudited_crypto)],
+          ["Commit", n.commit || "-"], ["Deps", (n.deps || []).join(", ") || "none"],
+        ];
+        for (const [k, v] of rows) {
+          const d = el("div", "", "");
+          d.style.marginBottom = "6px";
+          d.appendChild(el("div", "status", k));
+          d.appendChild(el("div", "mono", v));
+          box.appendChild(d);
+        }
+      });
+      vp.appendChild(g);
+    }
+    svg.appendChild(vp);
+  }
+
+  function renderFindings(r) {
+    const body = $("findings-body");
+    clear(body);
+    const q = ($("finding-search").value || "").toLowerCase();
+    const list = (r.findings || []).filter((f) => {
+      if (activeSev !== "all" && f.severity !== activeSev) return false;
+      if (!q) return true;
+      return `${f.rule_id} ${f.component} ${f.file} ${f.message}`.toLowerCase().includes(q);
+    });
+    if (!list.length) {
+      const tr = el("tr"); const td = el("td", "empty", "No matching findings."); td.colSpan = 5; tr.appendChild(td); body.appendChild(tr); return;
+    }
+    for (const f of list) {
+      const tr = el("tr");
+      const tdS = el("td"); tdS.appendChild(el("span", `sev sev-${f.severity}`, f.severity)); tr.appendChild(tdS);
+      tr.appendChild(el("td", "mono", f.rule_id));
+      tr.appendChild(el("td", "mono", f.component));
+      tr.appendChild(el("td", "mono", f.file ? `${f.file}:${f.line || 1}` : "-"));
+      tr.appendChild(el("td", "", f.message));
+      body.appendChild(tr);
+    }
+  }
+
+  function renderArtifacts(r) {
+    const bb = $("bins-body"); clear(bb);
+    const bins = r.binaries || [];
+    if (!bins.length) {
+      const tr = el("tr"); const td = el("td", "empty", "No binaries scanned."); td.colSpan = 6; tr.appendChild(td); bb.appendChild(tr);
+    } else {
+      for (const b of bins) {
+        const tr = el("tr");
+        tr.appendChild(el("td", "mono", b.path));
+        tr.appendChild(el("td", "mono", `${b.format} / ${b.arch}${b.isa_note ? " (" + b.isa_note + ")" : ""}${b.min_glibc ? " glibc>=" + b.min_glibc : ""}`));
+        tr.appendChild(el("td", "mono", `PIE:${b.is_pie} NX:${b.has_nx} ASLR:${b.has_aslr} RWX:${b.has_rwx} sig:${!!b.is_signed}`));
+        tr.appendChild(el("td", "mono", `${(b.imports || []).length} imp / ${(b.exports || []).length} exp${b.format === "wasm32" ? " (host:" + b.wasm_import_count + ")" : ""}`));
+        tr.appendChild(el("td", "mono", (b.risk_symbols || []).join(", ") || "none"));
+        tr.appendChild(el("td", "mono", (b.sha256 || "").slice(0, 12)));
+        bb.appendChild(tr);
+      }
+    }
+
+    const ab = $("arch-body"); clear(ab);
+    const archs = r.archives || [];
+    if (!archs.length) {
+      const tr = el("tr"); const td = el("td", "empty", "No archives scanned."); td.colSpan = 7; tr.appendChild(td); ab.appendChild(tr);
+    } else {
+      for (const a of archs) {
+        const tr = el("tr");
+        tr.appendChild(el("td", "mono", a.path));
+        tr.appendChild(el("td", "mono", a.format));
+        tr.appendChild(el("td", "mono", a.entry_count));
+        tr.appendChild(el("td", "mono", `${a.total_uncompressed} B`));
+        tr.appendChild(el("td", "mono", a.ar_symbol_count || 0));
+        tr.appendChild(el("td", "mono", a.nested_binary_count || 0));
+        tr.appendChild(el("td", "mono", (a.warnings || []).join("; ") || "clean"));
+        ab.appendChild(tr);
+      }
+    }
+  }
+
+  function renderVex(r) {
+    const vb = $("vex-body"); clear(vb);
+    const xs = r.vex || [];
+    if (!xs.length) {
+      const tr = el("tr"); const td = el("td", "empty", "No OpenVEX statements present."); td.colSpan = 4; tr.appendChild(td); vb.appendChild(tr); return;
+    }
+    for (const v of xs) {
+      const tr = el("tr");
+      tr.appendChild(el("td", "mono", v.advisory_id));
+      const tdSt = el("td"); tdSt.appendChild(el("span", `sev sev-${v.status === "affected" || v.status === "exploitable" ? "high" : "info"}`, v.status)); tr.appendChild(tdSt);
+      tr.appendChild(el("td", "mono", v.product_ref));
+      tr.appendChild(el("td", "", v.impact_statement || v.justification || "-"));
+      vb.appendChild(tr);
+    }
+  }
+
+  function renderDiff() {
+    const out = $("diff-out"); clear(out);
+    if (!diffBase || !diffHead) return;
+    const bm = Object.fromEntries((diffBase.nodes || []).map((n) => [n.name, n]));
+    const hm = Object.fromEntries((diffHead.nodes || []).map((n) => [n.name, n]));
+    const added = [], removed = [], widened = [], newFfi = [];
+    for (const hn of diffHead.nodes || []) {
+      const bn = bm[hn.name];
+      if (!bn) { added.push(`${hn.name}@${hn.version} [${capStrFromMask(hn.effective_caps || 0)}]`); if (hn.allow_ffi || hn.has_ffi) newFfi.push(hn.name); }
+      else {
+        const extra = (hn.effective_caps || 0) & ~(bn.effective_caps || 0);
+        if (extra) widened.push(`${hn.name}: +[${capStrFromMask(extra)}]`);
+        if ((hn.allow_ffi || hn.has_ffi) && !(bn.allow_ffi || bn.has_ffi)) newFfi.push(hn.name);
+      }
+    }
+    for (const bn of diffBase.nodes || []) if (!hm[bn.name]) removed.push(`${bn.name}@${bn.version}`);
+    const mkList = (title, items) => {
+      const c = el("div", "card"); c.style.marginTop = "10px";
+      c.appendChild(el("h2", "", `${title} (${items.length})`));
+      if (!items.length) c.appendChild(el("div", "status", "none"));
+      else for (const it of items) c.appendChild(el("div", "mono", "+ " + it));
+      return c;
+    };
+    out.appendChild(mkList("Widened Capabilities", widened));
+    out.appendChild(mkList("New FFI Exposure", newFfi));
+    out.appendChild(mkList("Added Dependencies", added));
+    out.appendChild(mkList("Removed Dependencies", removed));
+  }
+
+  function runRawFormat(fmtOverride) {
+    const fmt = fmtOverride || $("fmt").value;
+    $("fmt").value = fmt;
+    if (!wasm || !lastBytes) return;
+    lastText = wasmScan(lastBytes, lastName, fmt);
+    if (fmt !== "md" && fmt !== "mermaid" && fmt !== "dot") {
+      try { lastText = JSON.stringify(JSON.parse(lastText), null, 2); } catch {}
+    }
+    $("out").textContent = lastText;
+    $("download-btn").disabled = false;
+    $("copy-btn").disabled = false;
+  }
+
   async function handleFile(file) {
     if (!file) return;
     lastName = file.name;
     lastBytes = new Uint8Array(await file.arrayBuffer());
-    runScan();
+    let parsed = null;
+    if (file.name.endsWith(".json")) {
+      try { parsed = normalizeSbom(JSON.parse(dec.decode(lastBytes))); } catch {}
+    }
+    if (parsed) {
+      currentReport = parsed;
+      lastText = JSON.stringify(JSON.parse(dec.decode(lastBytes)), null, 2);
+      $("out").textContent = lastText;
+      $("download-btn").disabled = false;
+      $("copy-btn").disabled = false;
+      $("status").textContent = `Loaded SBOM ${file.name} (${lastBytes.length} B) locally.`;
+    } else if (wasm) {
+      const snapStr = wasmScan(lastBytes, lastName, "json");
+      try { currentReport = normalizeSbom(JSON.parse(snapStr)); } catch {}
+      runRawFormat($("fmt").value);
+      $("status").textContent = `Scanned ${file.name} (${lastBytes.length} B) locally via WASM.`;
+    } else {
+      $("status").textContent = "WASM not ready and file is not a recognized SBOM JSON.";
+    }
+    renderAll();
   }
 
-  dropEl.addEventListener("click", () => fileInput.click());
-  dropEl.addEventListener("dragover", (e) => { e.preventDefault(); dropEl.classList.add("active"); });
-  dropEl.addEventListener("dragleave", () => dropEl.classList.remove("active"));
-  dropEl.addEventListener("drop", (e) => {
-    e.preventDefault(); dropEl.classList.remove("active");
-    if (e.dataTransfer.files[0]) handleFile(e.dataTransfer.files[0]);
+  function wireDrop(dropEl, inputEl, cb) {
+    dropEl.addEventListener("click", () => inputEl.click());
+    dropEl.addEventListener("dragover", (e) => { e.preventDefault(); dropEl.classList.add("active"); });
+    dropEl.addEventListener("dragleave", () => dropEl.classList.remove("active"));
+    dropEl.addEventListener("drop", (e) => {
+      e.preventDefault(); dropEl.classList.remove("active");
+      if (e.dataTransfer.files[0]) cb(e.dataTransfer.files[0]);
+    });
+    inputEl.addEventListener("change", (e) => { if (e.target.files[0]) cb(e.target.files[0]); });
+  }
+
+  wireDrop($("drop"), $("file-input"), handleFile);
+  wireDrop($("diff-base-drop"), $("diff-base-in"), async (f) => {
+    try { diffBase = normalizeSbom(JSON.parse(await f.text())); $("diff-base-lbl").textContent = f.name; renderDiff(); }
+    catch { $("diff-base-lbl").textContent = "invalid SBOM JSON"; }
   });
-  fileInput.addEventListener("change", (e) => { if (e.target.files[0]) handleFile(e.target.files[0]); });
-  fmtEl.addEventListener("change", runScan);
-  dlBtn.addEventListener("click", () => {
-    const ext = fmtEl.value === "md" ? "md" : fmtEl.value === "mermaid" ? "mmd" : fmtEl.value === "dot" ? "dot" : "json";
+  wireDrop($("diff-head-drop"), $("diff-head-in"), async (f) => {
+    try { diffHead = normalizeSbom(JSON.parse(await f.text())); $("diff-head-lbl").textContent = f.name; renderDiff(); }
+    catch { $("diff-head-lbl").textContent = "invalid SBOM JSON"; }
+  });
+
+  $("tabs").querySelectorAll("button").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      $("tabs").querySelectorAll("button").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      const t = btn.dataset.tab;
+      ["overview", "graph", "findings", "artifacts", "vex", "diff", "raw"].forEach((id) => {
+        $("tab-" + id).classList.toggle("hidden", id !== t);
+      });
+    });
+  });
+
+  $("quick-exports").querySelectorAll("button").forEach((b) => {
+    b.addEventListener("click", () => {
+      if (!wasm || !lastBytes) return;
+      runRawFormat(b.dataset.fmt);
+      $("tabs").querySelector('button[data-tab="raw"]').click();
+    });
+  });
+
+  document.querySelectorAll("button.pill").forEach((b) => {
+    b.addEventListener("click", () => {
+      document.querySelectorAll("button.pill").forEach((x) => x.classList.remove("active"));
+      b.classList.add("active");
+      activeSev = b.dataset.sev;
+      renderFindings(currentReport || {});
+    });
+  });
+
+  $("finding-search").addEventListener("input", () => renderFindings(currentReport || {}));
+  $("graph-search").addEventListener("input", () => renderGraph(currentReport || {}));
+  $("graph-reset").addEventListener("click", () => { gState = { tx: 0, ty: 0, scale: 1 }; renderGraph(currentReport || {}); });
+  $("fmt").addEventListener("change", () => runRawFormat());
+  $("download-btn").addEventListener("click", () => {
+    const fmt = $("fmt").value;
+    const ext = fmt === "md" ? "md" : fmt === "mermaid" ? "mmd" : fmt === "dot" ? "dot" : "json";
     const blob = new Blob([lastText], { type: "text/plain;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
-    a.href = url; a.download = lastName + "." + fmtEl.value + "." + ext; a.click();
+    a.href = url; a.download = (lastName || "blood-sbom") + "." + fmt + "." + ext; a.click();
     URL.revokeObjectURL(url);
   });
+  $("copy-btn").addEventListener("click", () => {
+    if (navigator.clipboard && lastText) navigator.clipboard.writeText(lastText).catch(() => {});
+  });
 
-  init();
+  // SVG pan & zoom
+  let dragging = false, sx = 0, sy = 0;
+  $("graph-svg").addEventListener("mousedown", (e) => { dragging = true; sx = e.clientX - gState.tx; sy = e.clientY - gState.ty; });
+  window.addEventListener("mousemove", (e) => {
+    if (!dragging) return;
+    gState.tx = e.clientX - sx; gState.ty = e.clientY - sy;
+    const vp = document.getElementById("g-vp");
+    if (vp) vp.setAttribute("transform", `translate(${gState.tx},${gState.ty}) scale(${gState.scale})`);
+  });
+  window.addEventListener("mouseup", () => { dragging = false; });
+  $("graph-svg").addEventListener("wheel", (e) => {
+    e.preventDefault();
+    gState.scale = Math.max(0.3, Math.min(3, gState.scale * (e.deltaY < 0 ? 1.12 : 0.9)));
+    const vp = document.getElementById("g-vp");
+    if (vp) vp.setAttribute("transform", `translate(${gState.tx},${gState.ty}) scale(${gState.scale})`);
+  }, { passive: false });
+
+  initWasm();
 })();
 </script>
 </body>

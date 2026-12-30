@@ -19,10 +19,10 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq clang lld
 
-      - name: Install Blood 0.0.26 (SHA-256 verified)
+      - name: Install Blood 0.0.27 (SHA-256 verified)
         run: |
           curl -fsSL https://blood-lang.org/install.sh -o /tmp/install-blood.sh
-          sh /tmp/install-blood.sh --version 0.0.26
+          sh /tmp/install-blood.sh --version 0.0.27
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
       - name: Check and strict lint (0 errors, 0 warnings)
@@ -30,10 +30,10 @@ jobs:
           blood check
           blood lint --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print("lint:", d["errors"], "errors,", d["warnings"], "warnings,", d["advice"], "advice"); sys.exit(1 if d["errors"] or d["warnings"] else 0)'
 
-      - name: Unit and seeded property tests (50 seeds)
+      - name: Unit and seeded property tests (100 seeds)
         run: |
           blood test
-          blood test --seeds 50
+          blood test --seeds 100
 
       - name: Compile-time capability leak controls
         run: bash tests/run_leak_controls.sh
@@ -49,11 +49,12 @@ jobs:
           test "$H1" = "$H2"
           echo "reproducible wasm sha256: $H1"
 
-      - name: Verify schemas (HOL advisories + OSV v1.6), determinism, and zero-import WASM
+      - name: Verify schemas (HOL advisories + OSV v1.6), determinism, zero-import WASM, and MCP stdio server
         run: |
           python3 scripts/verify_schemas.py . tests/fixtures/sample_advisories.json
           python3 scripts/verify_schemas.py tests/fixtures tests/fixtures/sample_advisories.json
           python3 scripts/verify_schemas.py tests/fixtures tests/fixtures/sample_osv.json
+          python3 scripts/test_mcp_stdio.py ./blood-sbom
           ./blood-sbom gate web/blood-sbom.wasm --deny-wasm-imports
 
       - name: Live Node.js WASM32 runtime check

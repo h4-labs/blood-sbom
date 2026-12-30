@@ -1,0 +1,534 @@
+// Pure-Blood, zip-bomb & traversal-hardened archive inspector (caps: [], deps: []).
+// Supports:
+// - TAR (USTAR / PAX / GNU)
+// - TAR.GZ / TGZ (via std.compress.gzip.decompress with strict ratio & size caps)
+// - TAR.ZST / TZST (via std.compress.zstd.decompress with strict ratio & size caps)
+// - ZIP (STORE method 0 & DEFLATE method 8 via std.compress.deflate.inflate_raw)
+// - Unix `ar` (`!<arch>\n`) static libraries (.a) including symbol table extraction
+
+pub const MAX_ARCHIVE_ENTRIES: u64 = 2048u64
+pub const MAX_ARCHIVE_UNCOMPRESSED: u64 = 67108864u64 // 64 MiB
+pub const MAX_ARCHIVE_ENTRY_BYTES: u64 = 33554432u64  // 32 MiB
+pub const MAX_DECOMP_RATIO: u64 = 25u64
+
+@derive(Eq, Show)
+pub struct ArchiveEntry {
+    pub path: str
+    pub size: u64
+    pub sha256: str
+    pub format: str
+    pub is_symlink: bool
+    pub is_traversal: bool
+}
+
+@derive(Eq, Show)
+pub struct ArchiveReport {
+    pub path: str
+    pub format: str
+    pub entry_count: u64
+    pub total_uncompressed: u64
+    pub truncated: bool
+    pub entries: Vec<ArchiveEntry>
+    pub ar_symbols: Vec<str>
+    pub nested_binaries: Vec<BinInfo>
+    pub warnings: Vec<str>
+}
+
+pub fn is_unsafe_member_path(p: str) -> bool {
+    if p.len() == 0u64 { return false }
+    if p.starts_with("/") || p.starts_with("\\") { return true }
+    if p.contains("\\") { return true }
+    if p.len() >= 2u64 && p.byte(1u64) == 58u8 {
+        let c = p.byte(0u64)
+        if (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8) { return true }
+    }
+    let parts = p.split("/")
+    for seg in parts {
+        if seg == ".." { return true }
+    }
+    false
+}
+
+fn rd_u16_le_a(b: [u8], off: u64) -> u16 {
+    if off + 2u64 > b.len() { return 0u16 }
+    b[off].to_u16() | (b[off + 1u64].to_u16() << 8u16)
+}
+
+fn rd_u32_le_a(b: [u8], off: u64) -> u32 {
+    if off + 4u64 > b.len() { return 0u32 }
+    b[off].to_u32()
+        | (b[off + 1u64].to_u32() << 8u32)
+        | (b[off + 2u64].to_u32() << 16u32)
+        | (b[off + 3u64].to_u32() << 24u32)
+}
+
+fn rd_u32_be_a(b: [u8], off: u64) -> u32 {
+    if off + 4u64 > b.len() { return 0u32 }
+    (b[off].to_u32() << 24u32)
+        | (b[off + 1u64].to_u32() << 16u32)
+        | (b[off + 2u64].to_u32() << 8u32)
+        | b[off + 3u64].to_u32()
+}
+
+fn rd_ascii_trim(b: [u8], off: u64, len: u64) -> str {
+    if off >= b.len() { return "" }
+    let end = if off + len < b.len() { off + len } else { b.len() }
+    let buf = std.bytes.Bytes.new()
+    for i in off..end {
+        let c = b[i]
+        if c == 0u8 { break }
+        buf.push_byte(c)
+    }
+    std.text.from_utf8_lossy(buf.view_of()).trim()
+}
+
+fn parse_octal(s: str) -> u64 {
+    let val: u64 = 0u64
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c >= 48u8 && c <= 55u8 {
+            if val > (std.u64.MAX >> 3u64) { return 0u64 }
+            val = (val << 3u64) | (c - 48u8).to_u64()
+        } else if c == 32u8 {
+            continue
+        } else {
+            break
+        }
+    }
+    val
+}
+
+fn parse_dec(s: str) -> u64 {
+    std.num.parse_u64(s.trim()) ?? 0u64
+}
+
+fn looks_like_binary(name: str, data: [u8]) -> bool {
+    if name.ends_with(".so") || name.ends_with(".dll") || name.ends_with(".dylib")
+        || name.ends_with(".wasm") || name.ends_with(".exe") {
+        return true
+    }
+    if data.len() >= 4u64 && data[0] == 0x7fu8 && data[1] == 69u8 && data[2] == 76u8 && data[3] == 70u8 { return true }
+    if data.len() >= 4u64 && data[0] == 0u8 && data[1] == 97u8 && data[2] == 115u8 && data[3] == 109u8 { return true }
+    if data.len() >= 2u64 && data[0] == 77u8 && data[1] == 90u8 { return true }
+    if data.len() >= 4u64 && data[0] == 0xcfu8 && data[1] == 0xfau8 && data[2] == 0xedu8 && data[3] == 0xfeu8 { return true }
+    false
+}
+
+/// Inspects an uncompressed TAR buffer (USTAR/PAX/GNU).
+pub fn inspect_tar(bytes: [u8], path: str, format_label: str) -> ArchiveReport {
+    let entries: Vec<ArchiveEntry> = []
+    let nested: Vec<BinInfo> = []
+    let warnings: Vec<str> = []
+    let total: u64 = 0u64
+    let truncated = false
+    let long_name = ""
+
+    loop (off: u64 = 0u64) {
+        if off + 512u64 > bytes.len() { break }
+        let all_zero = for i in 0..512u64 {
+            if bytes[off + i] != 0u8 { break false }
+        } else {
+            true
+        }
+        if all_zero { break }
+        if entries.len() >= MAX_ARCHIVE_ENTRIES {
+            truncated = true
+            warnings.push("archive reached MAX_ARCHIVE_ENTRIES cap")
+            break
+        }
+        let raw_name = rd_ascii_trim(bytes, off, 100u64)
+        let prefix = rd_ascii_trim(bytes, off + 345u64, 155u64)
+        let sz_str = rd_ascii_trim(bytes, off + 124u64, 12u64)
+        let size = parse_octal(sz_str)
+        let typeflag = bytes[off + 156u64]
+        let data_off = off + 512u64
+        let padded = (size + 511u64) & 0xfffffffffffffe00u64
+        if data_off > bytes.len() || padded > bytes.len() - data_off {
+            // Check exact size (final block may omit trailing pad)
+            if data_off > bytes.len() || size > bytes.len() - data_off {
+                warnings.push("truncated TAR member body at offset $off")
+                truncated = true
+                break
+            }
+        }
+        let full_name = if long_name.len() > 0u64 {
+            let ln = long_name.clone()
+            long_name = ""
+            ln
+        } else if prefix.len() > 0u64 {
+            "$prefix/$raw_name"
+        } else {
+            raw_name
+        }
+        if typeflag == 76u8 && size <= 4096u64 { // GNU LongName 'L'
+            long_name = rd_ascii_trim(bytes, data_off, size)
+            continue(data_off + padded)
+        }
+        if typeflag == 120u8 || typeflag == 103u8 { // PAX headers
+            continue(data_off + padded)
+        }
+        let is_sym = typeflag == 50u8 || typeflag == 49u8 // symlink/hardlink
+        let is_trav = is_unsafe_member_path(full_name)
+        if is_trav {
+            warnings.push("TAR member has unsafe traversal/absolute path: $full_name")
+        }
+        if is_sym {
+            warnings.push("TAR member is a link entry: $full_name")
+        }
+        if typeflag == 0u8 || typeflag == 48u8 {
+            if total + size > MAX_ARCHIVE_UNCOMPRESSED {
+                truncated = true
+                warnings.push("TAR exceeded MAX_ARCHIVE_UNCOMPRESSED cap")
+                break
+            }
+            total += size
+            let mslice = bytes[data_off..data_off + size]
+            let sha = sha256_hex(mslice)
+            entries.push(ArchiveEntry {
+                path: full_name.clone()
+                size: size
+                sha256: sha
+                format: "tar-file"
+                is_symlink: false
+                is_traversal: is_trav
+            })
+            if size <= MAX_ARCHIVE_ENTRY_BYTES && looks_like_binary(full_name, mslice) && nested.len() < 64u64 {
+                nested.push(inspect_binary(mslice, "$path!$full_name"))
+            }
+        } else if is_sym {
+            entries.push(ArchiveEntry {
+                path: full_name
+                size: size
+                sha256: ""
+                format: "tar-link"
+                is_symlink: true
+                is_traversal: is_trav
+            })
+        }
+        if padded > bytes.len() - data_off { break }
+        continue(data_off + padded)
+    }
+
+    ArchiveReport {
+        path: path.clone()
+        format: format_label.clone()
+        entry_count: entries.len()
+        total_uncompressed: total
+        truncated: truncated
+        entries: entries
+        ar_symbols: []
+        nested_binaries: nested
+        warnings: warnings
+    }
+}
+
+/// Inspects a `.tar.gz`/`.tgz` archive safely with decompression-ratio & size guards.
+pub fn inspect_targz(bytes: [u8], path: str) -> ArchiveReport {
+    let cap = if bytes.len() * MAX_DECOMP_RATIO < MAX_ARCHIVE_UNCOMPRESSED {
+        if bytes.len() * MAX_DECOMP_RATIO > 1048576u64 {
+            bytes.len() * MAX_DECOMP_RATIO
+        } else {
+            1048576u64
+        }
+    } else {
+        MAX_ARCHIVE_UNCOMPRESSED
+    }
+    let raw_opt: Option<Vec<u8>> = try {
+        .Some(std.compress.gzip.decompress(bytes, cap)?)
+    } catch {
+        std.compress.gzip.Error.BadMagic
+        | std.compress.gzip.Error.Corrupt
+        | std.compress.gzip.Error.Truncated
+        | std.compress.gzip.Error.ChecksumMismatch
+        | std.compress.gzip.Error.OutputTooLarge => .None
+    }
+    match raw_opt {
+        .Some(raw) => inspect_tar(raw.view_of(), path, "tar.gz")
+        .None => ArchiveReport {
+            path: path.clone()
+            format: "tar.gz"
+            entry_count: 0u64
+            total_uncompressed: 0u64
+            truncated: true
+            entries: []
+            ar_symbols: []
+            nested_binaries: []
+            warnings: ["gzip decompression failed or exceeded zip-bomb limit ($cap B)"]
+        }
+    }
+}
+
+/// Inspects a ZIP archive via local headers (STORE method 0 and DEFLATE method 8).
+pub fn inspect_zip(bytes: [u8], path: str) -> ArchiveReport {
+    let entries: Vec<ArchiveEntry> = []
+    let nested: Vec<BinInfo> = []
+    let warnings: Vec<str> = []
+    let total: u64 = 0u64
+    let truncated = false
+
+    loop (off: u64 = 0u64) {
+        if off + 30u64 > bytes.len() { break }
+        let sig = rd_u32_le_a(bytes, off)
+        if sig != 0x04034b50u32 { break } // Stop at Central Directory / end
+        if entries.len() >= MAX_ARCHIVE_ENTRIES {
+            truncated = true
+            warnings.push("ZIP reached MAX_ARCHIVE_ENTRIES cap")
+            break
+        }
+        let method = rd_u16_le_a(bytes, off + 8u64)
+        let comp_sz = rd_u32_le_a(bytes, off + 18u64).to_u64()
+        let uncomp_sz = rd_u32_le_a(bytes, off + 22u64).to_u64()
+        let name_len = rd_u16_le_a(bytes, off + 26u64).to_u64()
+        let extra_len = rd_u16_le_a(bytes, off + 28u64).to_u64()
+        let name_off = off + 30u64
+        if name_off + name_len > bytes.len() {
+            warnings.push("truncated ZIP filename")
+            truncated = true
+            break
+        }
+        let data_off = name_off + name_len + extra_len
+        if data_off > bytes.len() || comp_sz > bytes.len() - data_off {
+            warnings.push("truncated ZIP member data")
+            truncated = true
+            break
+        }
+        let name = std.text.from_utf8_lossy(bytes[name_off..name_off + name_len])
+        let is_trav = is_unsafe_member_path(name)
+        if is_trav {
+            warnings.push("ZIP member has unsafe traversal/absolute path: $name")
+        }
+        if comp_sz > 0u64 && uncomp_sz > comp_sz * MAX_DECOMP_RATIO && uncomp_sz > 65536u64 {
+            warnings.push("ZIP member exceeds decompression ratio guard (${MAX_DECOMP_RATIO}x): $name")
+            truncated = true
+            continue(data_off + comp_sz)
+        }
+        if uncomp_sz > MAX_ARCHIVE_ENTRY_BYTES || total + uncomp_sz > MAX_ARCHIVE_UNCOMPRESSED {
+            warnings.push("ZIP exceeded uncompressed size guard at $name")
+            truncated = true
+            break
+        }
+        let comp_slice = bytes[data_off..data_off + comp_sz]
+        if method == 0u16 {
+            total += comp_sz
+            entries.push(ArchiveEntry {
+                path: name.clone()
+                size: comp_sz
+                sha256: sha256_hex(comp_slice)
+                format: "zip-store"
+                is_symlink: false
+                is_traversal: is_trav
+            })
+            if looks_like_binary(name, comp_slice) && nested.len() < 64u64 {
+                nested.push(inspect_binary(comp_slice, "$path!$name"))
+            }
+        } else if method == 8u16 {
+            let max_out = if comp_sz * MAX_DECOMP_RATIO > 65536u64 {
+                if comp_sz * MAX_DECOMP_RATIO < MAX_ARCHIVE_ENTRY_BYTES { comp_sz * MAX_DECOMP_RATIO } else { MAX_ARCHIVE_ENTRY_BYTES }
+            } else {
+                65536u64
+            }
+            let inf_opt: Option<Vec<u8>> = try {
+                .Some(std.compress.deflate.inflate_raw(comp_slice, max_out)?)
+            } catch {
+                std.compress.deflate.Error.Malformed
+                | std.compress.deflate.Error.Truncated
+                | std.compress.deflate.Error.OutputTooLarge
+                | std.compress.deflate.Error.ChecksumMismatch
+                | std.compress.deflate.Error.BlockLimit
+                | std.compress.deflate.Error.UnsupportedDictionary => .None
+            }
+            match inf_opt {
+                .Some(raw) => {
+                    total += raw.len()
+                    entries.push(ArchiveEntry {
+                        path: name.clone()
+                        size: raw.len()
+                        sha256: sha256_hex(raw.view_of())
+                        format: "zip-deflate"
+                        is_symlink: false
+                        is_traversal: is_trav
+                    })
+                    if looks_like_binary(name, raw.view_of()) && nested.len() < 64u64 {
+                        nested.push(inspect_binary(raw.view_of(), "$path!$name"))
+                    }
+                }
+                .None => {
+                    warnings.push("ZIP DEFLATE failed or exceeded ratio guard: $name")
+                    entries.push(ArchiveEntry {
+                        path: name
+                        size: uncomp_sz
+                        sha256: ""
+                        format: "zip-deflate-skipped"
+                        is_symlink: false
+                        is_traversal: is_trav
+                    })
+                }
+            }
+        } else {
+            entries.push(ArchiveEntry {
+                path: name
+                size: uncomp_sz
+                sha256: ""
+                format: "zip-method-$method"
+                is_symlink: false
+                is_traversal: is_trav
+            })
+        }
+        continue(data_off + comp_sz)
+    }
+
+    ArchiveReport {
+        path: path.clone()
+        format: "zip"
+        entry_count: entries.len()
+        total_uncompressed: total
+        truncated: truncated
+        entries: entries
+        ar_symbols: []
+        nested_binaries: nested
+        warnings: warnings
+    }
+}
+
+/// Inspects a Unix `ar` (`!<arch>\n`) static archive (.a), extracting members and `/` symbol table.
+pub fn inspect_ar(bytes: [u8], path: str) -> ArchiveReport {
+    let entries: Vec<ArchiveEntry> = []
+    let ar_symbols: Vec<str> = []
+    let nested: Vec<BinInfo> = []
+    let warnings: Vec<str> = []
+    let total: u64 = 0u64
+    let truncated = false
+
+    loop (off: u64 = 8u64) {
+        if off + 60u64 > bytes.len() { break }
+        if entries.len() >= MAX_ARCHIVE_ENTRIES {
+            truncated = true
+            warnings.push("ar archive reached MAX_ARCHIVE_ENTRIES cap")
+            break
+        }
+        if bytes[off + 58u64] != 0x60u8 || bytes[off + 59u64] != 0x0au8 {
+            warnings.push("invalid ar member header magic at offset $off")
+            break
+        }
+        let name = rd_ascii_trim(bytes, off, 16u64)
+        let size = parse_dec(rd_ascii_trim(bytes, off + 48u64, 10u64))
+        let data_off = off + 60u64
+        if data_off > bytes.len() || size > bytes.len() - data_off {
+            warnings.push("truncated ar member: $name")
+            truncated = true
+            break
+        }
+        let mslice = bytes[data_off..data_off + size]
+        if name == "/" && size >= 4u64 {
+            // GNU ar symbol index: u32 BE count, count * u32 BE offsets, then NUL-separated names
+            let count = rd_u32_be_a(mslice, 0u64).to_u64()
+            let str_start = 4u64 + count * 4u64
+            if count <= 65536u64 && str_start < mslice.len() {
+                let p: u64 = str_start
+                while (p < mslice.len() && ar_symbols.len() < 4096u64) {
+                    let s = rd_ascii_trim(mslice, p, mslice.len() - p)
+                    let slen = s.len()
+                    if slen > 0u64 {
+                        ar_symbols.push(s)
+                    }
+                    p += slen + 1u64
+                }
+            }
+        } else if name != "//" {
+            total += size
+            entries.push(ArchiveEntry {
+                path: name.clone()
+                size: size
+                sha256: sha256_hex(mslice)
+                format: "ar-member"
+                is_symlink: false
+                is_traversal: is_unsafe_member_path(name)
+            })
+            if size <= MAX_ARCHIVE_ENTRY_BYTES && looks_like_binary(name, mslice) && nested.len() < 64u64 {
+                nested.push(inspect_binary(mslice, "$path!$name"))
+            }
+        }
+        let pad = if (size & 1u64) == 1u64 { 1u64 } else { 0u64 }
+        if size + pad > bytes.len() - data_off { break }
+        continue(data_off + size + pad)
+    }
+
+    ArchiveReport {
+        path: path.clone()
+        format: "ar"
+        entry_count: entries.len()
+        total_uncompressed: total
+        truncated: truncated
+        entries: entries
+        ar_symbols: ar_symbols
+        nested_binaries: nested
+        warnings: warnings
+    }
+}
+
+/// Inspects a `.tar.zst`/`.tzst` archive safely with decompression-ratio & size guards.
+pub fn inspect_tarzst(bytes: [u8], path: str) -> ArchiveReport {
+    let cap = if bytes.len() * MAX_DECOMP_RATIO < MAX_ARCHIVE_UNCOMPRESSED {
+        if bytes.len() * MAX_DECOMP_RATIO > 1048576u64 {
+            bytes.len() * MAX_DECOMP_RATIO
+        } else {
+            1048576u64
+        }
+    } else {
+        MAX_ARCHIVE_UNCOMPRESSED
+    }
+    let raw_opt: Option<Vec<u8>> = try {
+        .Some(std.compress.zstd.decompress(bytes, cap)?)
+    } catch {
+        std.compress.zstd.Error.BadMagic
+        | std.compress.zstd.Error.Corrupt
+        | std.compress.zstd.Error.OutputTooLarge
+        | std.compress.zstd.Error.UnsupportedDict
+        | std.compress.zstd.Error.DictMismatch
+        | std.compress.zstd.Error.WindowTooLarge
+        | std.compress.zstd.Error.ChecksumMismatch
+        | std.compress.zstd.Error.Truncated => .None
+    }
+    match raw_opt {
+        .Some(raw) => inspect_tar(raw.view_of(), path, "tar.zst")
+        .None => ArchiveReport {
+            path: path.clone()
+            format: "tar.zst"
+            entry_count: 0u64
+            total_uncompressed: 0u64
+            truncated: true
+            entries: []
+            ar_symbols: []
+            nested_binaries: []
+            warnings: ["zstd decompression failed or exceeded zip-bomb limit ($cap B)"]
+        }
+    }
+}
+
+/// Auto-detects archive format (tar.gz, tar.zst, zip, ar, tar) by magic bytes or filename.
+pub fn inspect_archive(bytes: [u8], path: str) -> Option<ArchiveReport> {
+    if bytes.len() >= 2u64 && bytes[0] == 0x1fu8 && bytes[1] == 0x8bu8 {
+        return .Some(inspect_targz(bytes, path))
+    }
+    if bytes.len() >= 4u64
+        && bytes[0] == 0x28u8 && bytes[1] == 0xb5u8 && bytes[2] == 0x2fu8 && bytes[3] == 0xfdu8 {
+        return .Some(inspect_tarzst(bytes, path))
+    }
+    if bytes.len() >= 4u64 && bytes[0] == 0x50u8 && bytes[1] == 0x4bu8 && bytes[2] == 0x03u8 && bytes[3] == 0x04u8 {
+        return .Some(inspect_zip(bytes, path))
+    }
+    if bytes.len() >= 8u64
+        && bytes[0] == 33u8 && bytes[1] == 60u8 && bytes[2] == 97u8 && bytes[3] == 114u8
+        && bytes[4] == 99u8 && bytes[5] == 104u8 && bytes[6] == 62u8 && bytes[7] == 10u8 {
+        return .Some(inspect_ar(bytes, path))
+    }
+    if bytes.len() >= 512u64 && path.ends_with(".tar") {
+        return .Some(inspect_tar(bytes, path, "tar"))
+    }
+    if bytes.len() >= 263u64
+        && bytes[257] == 117u8 && bytes[258] == 115u8 && bytes[259] == 116u8
+        && bytes[260] == 97u8 && bytes[261] == 114u8 {
+        return .Some(inspect_tar(bytes, path, "tar"))
+    }
+    .None
+}

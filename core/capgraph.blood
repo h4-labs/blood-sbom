@@ -436,10 +436,16 @@ pub fn analyze_bundle(bundle: ScanBundle) -> ScanReport {
             total_caps = total_caps | node.effective_caps
         }
         if node.kind == "official-pkg" && !node.test_only && is_unaudited_tls_pkg(node.name.clone()) {
+            let sev = if bundle.tls_disabled_explicit { Severity.Info } else { Severity.High }
+            let msg = if bundle.tls_disabled_explicit {
+                "Non-test dependency '${node.name}' pulls in pre-alpha Blood TLS (explicitly mitigated by tls.Disabled)"
+            } else {
+                "Non-test dependency '${node.name}' pulls in pre-alpha unaudited Blood TLS"
+            }
             findings.push(Finding {
                 rule_id: "BSBOM-TLS-002"
-                severity: .High
-                message: "Non-test dependency '${node.name}' pulls in pre-alpha unaudited Blood TLS"
+                severity: sev
+                message: msg
                 component: node.name.clone()
                 file: "package.lock"
                 line: 1u64
@@ -493,7 +499,7 @@ pub fn analyze_bundle(bundle: ScanBundle) -> ScanReport {
         }
     }
 
-    // 7. Binary inspection findings (RWX, unsafe RPATH, WASM host imports)
+    // 7. Binary inspection findings (RWX, unsafe RPATH, hardening, risky native symbols, WASM host imports)
     for bi in bundle.binaries {
         if bi.has_rwx {
             findings.push(Finding {
@@ -529,6 +535,26 @@ pub fn analyze_bundle(bundle: ScanBundle) -> ScanReport {
                 })
             }
         }
+        for rs in bi.risk_symbols {
+            let sev = if rs.contains("memory_exec") || rs.contains("CreateRemoteThread") || rs.contains("WriteProcessMemory") || rs.contains("VirtualAllocEx") {
+                Severity.High
+            } else if rs.contains("process_exec") || rs.contains("anti_debug") {
+                Severity.High
+            } else if rs.contains("crypto_native") {
+                Severity.Info
+            } else {
+                Severity.Medium
+            }
+            findings.push(Finding {
+                rule_id: "BSBOM-SYM-001"
+                severity: sev
+                message: "Binary '${bi.path}' imports risk-classified native symbol: $rs"
+                component: bi.path.clone()
+                file: bi.path.clone()
+                line: 1u64
+                evidence: rs.clone()
+            })
+        }
         if bi.format == "wasm32" && bi.wasm_import_count > 0u64 {
             let imps = std.text.join(bi.imports, ",")
             findings.push(Finding {
@@ -539,6 +565,103 @@ pub fn analyze_bundle(bundle: ScanBundle) -> ScanReport {
                 file: bi.path.clone()
                 line: 1u64
                 evidence: imps
+            })
+        }
+    }
+
+    // 7b. Archive inspection findings (traversal, links, zip-bomb warnings, nested binaries, ar symbols)
+    for arch in bundle.archives {
+        for w in arch.warnings {
+            findings.push(Finding {
+                rule_id: "BSBOM-ARCH-001"
+                severity: if w.contains("traversal") || w.contains("zip-bomb") || w.contains("ratio") { Severity.High } else { Severity.Medium }
+                message: "Archive '${arch.path}': $w"
+                component: arch.path.clone()
+                file: arch.path.clone()
+                line: 1u64
+                evidence: arch.format.clone()
+            })
+        }
+        for nb in arch.nested_binaries {
+            if nb.has_rwx {
+                findings.push(Finding {
+                    rule_id: "BSBOM-BIN-001"
+                    severity: .High
+                    message: "Nested archive binary '${nb.path}' (${nb.format}/${nb.arch}) contains RWX memory"
+                    component: nb.path.clone()
+                    file: arch.path.clone()
+                    line: 1u64
+                    evidence: nb.sha256.clone()
+                })
+            }
+            for rs in nb.risk_symbols {
+                let sev = if rs.contains("process_exec") || rs.contains("anti_debug") || rs.contains("CreateRemoteThread") {
+                    Severity.High
+                } else if rs.contains("crypto_native") {
+                    Severity.Info
+                } else {
+                    Severity.Medium
+                }
+                findings.push(Finding {
+                    rule_id: "BSBOM-SYM-001"
+                    severity: sev
+                    message: "Nested archive binary '${nb.path}' imports risk-classified symbol: $rs"
+                    component: nb.path.clone()
+                    file: arch.path.clone()
+                    line: 1u64
+                    evidence: rs.clone()
+                })
+            }
+        }
+        if arch.ar_symbols.len() > 0u64 {
+            let ar_risks = classify_symbols(arch.ar_symbols.view_of())
+            for ars in ar_risks {
+                findings.push(Finding {
+                    rule_id: "BSBOM-SYM-001"
+                    severity: ars.severity
+                    message: "Static archive '${arch.path}' exports/indexes native symbol '${ars.symbol}' (${ars.category}: ${ars.rationale})"
+                    component: arch.path.clone()
+                    file: arch.path.clone()
+                    line: 1u64
+                    evidence: ars.symbol.clone()
+                })
+            }
+        }
+    }
+
+    // 7c. Lockfile drift & dependency confusion checks (BSBOM-DRIFT-001..004)
+    let drift_findings = verify_lock_drift(bundle)
+    for df in drift_findings {
+        findings.push(df.clone())
+    }
+
+    // 7d. Blood 0.0.27 explicit tls.Unaudited & least-privilege cap check (BSBOM-CAP-002)
+    if bundle.tls_unaudited_explicit && !bundle.tls_disabled_explicit {
+        let already_tls = for f in findings { if f.rule_id == "BSBOM-TLS-001" { break true } } else { false }
+        if !already_tls {
+            findings.push(Finding {
+                rule_id: "BSBOM-TLS-001"
+                severity: .High
+                message: "Source explicitly selects tls.Unaudited capability provider"
+                component: bundle.root_name.clone()
+                file: "package.blood"
+                line: 1u64
+                evidence: "tls.Unaudited"
+            })
+        }
+    }
+    let recommended_caps = bundle.observed_caps
+    if bundle.fn_count > 0u64 && total_caps != 0u16 {
+        let excess = overprivileged_caps(total_caps, bundle.observed_caps)
+        if excess != 0u16 {
+            findings.push(Finding {
+                rule_id: "BSBOM-CAP-002"
+                severity: .Low
+                message: "Declared caps [${cap_summary(total_caps)}] include capabilities not observed in scanned non-test source: [${cap_summary(excess)}]"
+                component: bundle.root_name.clone()
+                file: "package.blood"
+                line: 1u64
+                evidence: "observed=${cap_summary(bundle.observed_caps)}"
             })
         }
     }
@@ -578,7 +701,15 @@ pub fn analyze_bundle(bundle: ScanBundle) -> ScanReport {
         thorn_packages: thorn_packages
         thorn_sources: thorn_sources
         binaries: bundle.binaries.clone()
+        archives: bundle.archives.clone()
         unaudited_hits: bundle.unaudited_hits.clone()
+        observed_caps: bundle.observed_caps
+        recommended_caps: recommended_caps
+        fn_count: bundle.fn_count
+        pub_fn_count: bundle.pub_fn_count
+        extern_syms: bundle.extern_syms.clone()
+        tls_disabled_explicit: bundle.tls_disabled_explicit
+        tls_openssl_explicit: bundle.tls_openssl_explicit
         findings: findings
         vex: vex
         total_effective_caps: total_caps

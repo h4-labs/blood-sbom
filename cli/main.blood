@@ -24,7 +24,42 @@ fn write_output(s: str, out_path: str) -> bool needs { std.sys.Fs, std.sys.Stdio
     }
 }
 
-fn scan_target(
+fn is_archive_name(name: str) -> bool {
+    name.ends_with(".tar")
+        || name.ends_with(".tar.gz")
+        || name.ends_with(".tgz")
+        || name.ends_with(".tar.zst")
+        || name.ends_with(".tzst")
+        || name.ends_with(".zip")
+        || name.ends_with(".a")
+}
+
+fn is_archive_magic(bytes: [u8]) -> bool {
+    (bytes.len() >= 2u64 && bytes[0] == 0x1fu8 && bytes[1] == 0x8bu8)
+        || (bytes.len() >= 4u64 && bytes[0] == 0x28u8 && bytes[1] == 0xb5u8 && bytes[2] == 0x2fu8 && bytes[3] == 0xfdu8)
+        || (bytes.len() >= 4u64 && bytes[0] == 0x50u8 && bytes[1] == 0x4bu8 && bytes[2] == 0x03u8 && bytes[3] == 0x04u8)
+        || (bytes.len() >= 8u64 && bytes[0] == 33u8 && bytes[1] == 60u8 && bytes[2] == 97u8 && bytes[3] == 114u8
+            && bytes[4] == 99u8 && bytes[5] == 104u8 && bytes[6] == 62u8 && bytes[7] == 10u8)
+}
+
+fn absorb_blood_ast(mut bundle: ScanBundle, txt: str, path: str) {
+    let ast = audit_blood_source_ast(txt, path)
+    bundle.observed_caps = bundle.observed_caps | ast.observed_caps
+    bundle.fn_count += ast.functions.len()
+    for f in ast.functions {
+        if f.is_pub { bundle.pub_fn_count += 1u64 }
+    }
+    for es in ast.extern_syms {
+        if bundle.extern_syms.len() < 2048u64 {
+            bundle.extern_syms.push(es.clone())
+        }
+    }
+    if ast.uses_tls_unaudited { bundle.tls_unaudited_explicit = true }
+    if ast.uses_tls_disabled { bundle.tls_disabled_explicit = true }
+    if ast.uses_tls_openssl { bundle.tls_openssl_explicit = true }
+}
+
+pub fn scan_target(
     target_path: str,
     advisories_path: str,
     scan_sources: bool,
@@ -51,7 +86,12 @@ fn scan_target(
         let bname = basename(target_path)
         bundle.files_scanned = 1u64
         bundle.bytes_scanned = bytes.len()
-        if bname.ends_with(".wasm") || bname.ends_with(".so") || bname.ends_with(".dylib") || bname.ends_with(".dll") || bname.ends_with(".exe")
+        if is_archive_name(bname) || is_archive_magic(bytes.view_of()) {
+            match inspect_archive(bytes.view_of(), bname) {
+                .Some(ar) => bundle.archives.push(ar)
+                .None => bundle.parse_warnings.push("unrecognized archive format: $bname")
+            }
+        } else if bname.ends_with(".wasm") || bname.ends_with(".so") || bname.ends_with(".dylib") || bname.ends_with(".dll") || bname.ends_with(".exe")
             || (bytes.len() >= 4u64 && bytes[0] == 0x7fu8 && bytes[1] == 69u8 && bytes[2] == 76u8 && bytes[3] == 70u8)
             || (bytes.len() >= 4u64 && bytes[0] == 0u8 && bytes[1] == 97u8 && bytes[2] == 115u8 && bytes[3] == 109u8)
             || (bytes.len() >= 2u64 && bytes[0] == 77u8 && bytes[1] == 90u8) {
@@ -85,6 +125,7 @@ fn scan_target(
                 }
             } else if bname.ends_with(".blood") {
                 bundle.unaudited_hits = scan_blood_source(txt, bname)
+                absorb_blood_ast(mut bundle, txt, bname)
             }
         }
         return .Ok(analyze_bundle(bundle))
@@ -144,6 +185,14 @@ fn scan_target(
                 .Ok(tl) => bundle.thorn_locks.push(tl)
                 .Err(err) => bundle.parse_warnings.push(err)
             }
+        } else if is_archive_name(fname) {
+            let bs = try { std.sys.Fs.read(full)? } catch { std.sys.IoError { .. } => continue }
+            bundle.files_scanned += 1u64
+            bundle.bytes_scanned += bs.len()
+            match inspect_archive(bs.view_of(), rel) {
+                .Some(ar) => bundle.archives.push(ar)
+                .None => {}
+            }
         } else if fname.ends_with(".wasm") || fname.ends_with(".so") || fname.ends_with(".dylib") || fname.ends_with(".dll") || fname.ends_with(".exe") {
             let bs = try { std.sys.Fs.read(full)? } catch { std.sys.IoError { .. } => continue }
             bundle.files_scanned += 1u64
@@ -160,6 +209,7 @@ fn scan_target(
                     bundle.unaudited_hits.push(h.clone())
                 }
             }
+            absorb_blood_ast(mut bundle, txt, rel)
         }
     }
     if (bundle.root_name == "." || bundle.root_name.len() == 0u64) && bundle.packages.len() > 0u64 {
@@ -170,21 +220,27 @@ fn scan_target(
 
 fn print_usage() needs { std.sys.Stdio } {
     let msg = """
-blood-sbom 0.2.0 - Supply-chain SBOM, OpenVEX, capability lineage & binary auditor for Blood
+blood-sbom 0.4.0 - Supply-chain SBOM, OpenVEX, AST least-privilege, archive & binary auditor for Blood
 
 Usage:
-  blood-sbom scan [PATH] [options]        Scan a repo directory or single file (default PATH=.)
+  blood-sbom scan [PATH] [options]        Scan a repo, file, binary, or archive (default PATH=.)
   blood-sbom vex [PATH] --advisories F    Emit OpenVEX v0.2.0 correlated against advisories JSON
   blood-sbom graph [PATH] [--format FMT]  Emit capability graph (mermaid or dot)
-  blood-sbom bin <FILE> [--pretty]        Inspect ELF64, Mach-O 64, PE32/PE32+, or WebAssembly binary
-  blood-sbom diff <BASE.json> <HEAD.json> Compare two saved JSON snapshots for privilege creep
-  blood-sbom gate [PATH] [policy flags]   Exit non-zero if policy gate fails
+  blood-sbom bin <FILE> [--pretty]        Inspect ELF64, Mach-O 64, PE32/PE32+, or WASM32 binary
+  blood-sbom archive <FILE> [--pretty]    Inspect .tar, .tar.gz, .tar.zst, .zip, or Unix ar (.a) archive
+  blood-sbom diff <BASE.json> <HEAD.json> Diff blood-sbom snapshots OR CycloneDX 1.5/1.6/1.7 SBOMs
+  blood-sbom gate [PATH] [policy flags]   Exit non-zero if policy gate or --policy JSON fails
+  blood-sbom rules [--format json]        List all 31 BSBOM-* security and provenance rules
+  blood-sbom explain <RULE_ID>            Show rationale and remediation for a rule ID
+  blood-sbom mcp                          Run read-only JSON-RPC 2.0 MCP server on stdio
   blood-sbom version                      Print version
 
 Options:
   --format FMT              cdx|spdx|vex|sarif|json|md|mermaid|dot (default: cdx for scan, md for diff)
   --output, -o FILE         Write output to FILE instead of stdout
-  --advisories FILE         Path to blood-advisories.json (or extended advisory JSON)
+  --advisories FILE         Path to blood-advisories.json or OSV v1.6 JSON
+  --policy FILE             Declarative JSON OrgPolicy file for gate/scan/bin/archive
+  --today YYYY-MM-DD        Reference date for policy allow_exceptions expiry (default: fail-closed)
   --pretty                  Pretty-print JSON output
   --no-source-scan          Skip scanning .blood source files (manifests/lockfiles/binaries only)
   --fail-on SEV             Gate: info|low|medium|high|critical
@@ -197,6 +253,17 @@ Options:
 Trust boundary: caps = [.Fs, .Stdio, .Env] (.Env solely for argv). Zero .Net, .Process, or FFI.
 """
     write_stdout(msg)
+}
+
+fn check_org_policy_file(rep: ScanReport, policy_path: str, today: str) -> Result<Vec<str>, str> needs { std.sys.Fs } {
+    if policy_path.len() == 0u64 { return .Ok([]) }
+    let txt = try { std.sys.Fs.read_text(policy_path)? } catch {
+        _ => return .Err("failed to read policy file: $policy_path")
+    }
+    match parse_policy_json(txt) {
+        .Ok(pol) => .Ok(evaluate_org_policy(rep, pol, today))
+        .Err(e) => .Err("policy parse error: $e")
+    }
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
@@ -214,14 +281,20 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         write_stdout("blood-sbom ${VERSION}\n")
         return 0u8
     }
+    if cmd == "mcp" {
+        return run_mcp_server()
+    }
 
     let fmt = if cmd == "vex" { "vex" }
         else if cmd == "graph" { "mermaid" }
         else if cmd == "diff" { "md" }
-        else if cmd == "bin" { "json" }
+        else if cmd == "bin" || cmd == "archive" { "json" }
+        else if cmd == "rules" || cmd == "explain" { "text" }
         else { "cdx" }
     let out_path = ""
     let adv_path = ""
+    let policy_path = ""
+    let today_date = "9999-12-31"
     let pretty = false
     let scan_sources = true
     let fail_on: Option<Severity> = .None
@@ -256,6 +329,16 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
                 adv_path = args[i + 1u64].clone()
                 i += 2u64
             }
+            "--policy" => {
+                if i + 1u64 >= args.len() { std.sys.Stdio.eprintln("blood-sbom: --policy requires a value"); return 2u8 }
+                policy_path = args[i + 1u64].clone()
+                i += 2u64
+            }
+            "--today" => {
+                if i + 1u64 >= args.len() { std.sys.Stdio.eprintln("blood-sbom: --today requires YYYY-MM-DD"); return 2u8 }
+                today_date = args[i + 1u64].clone()
+                i += 2u64
+            }
             "--pretty" => { pretty = true; i += 1u64 }
             "--no-source-scan" => { scan_sources = false; i += 1u64 }
             "--fail-on" => {
@@ -288,6 +371,41 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         }
     }
 
+    if cmd == "rules" {
+        let rendered = if fmt == "json" {
+            maybe_pretty(format_all_rules_json(), pretty)
+        } else {
+            let b = std.bytes.Bytes.new()
+            for r in all_rule_docs() {
+                b.push_str("${r.id} [${r.severity}] ${r.title}\n")
+            }
+            std.text.from_utf8_lossy(b.view_of())
+        }
+        return if write_output(rendered, out_path) { 0u8 } else { 1u8 }
+    }
+
+    if cmd == "explain" {
+        if positionals.len() == 0u64 {
+            std.sys.Stdio.eprintln("blood-sbom: explain requires <RULE_ID>")
+            return 2u8
+        }
+        let rid = positionals[0].clone()
+        match explain_rule(rid) {
+            .Some(d) => {
+                let rendered = if fmt == "json" {
+                    maybe_pretty(format_rule_doc_json(d), pretty)
+                } else {
+                    "${d.id} [${d.severity}] ${d.title}\n\nRationale: ${d.rationale}\nRemediation: ${d.remediation}\n"
+                }
+                return if write_output(rendered, out_path) { 0u8 } else { 1u8 }
+            }
+            .None => {
+                std.sys.Stdio.eprintln("blood-sbom: unknown rule '$rid' (run 'blood-sbom rules')")
+                return 2u8
+            }
+        }
+    }
+
     if cmd == "diff" {
         if positionals.len() < 2u64 {
             std.sys.Stdio.eprintln("blood-sbom: diff requires <BASE.json> <HEAD.json>")
@@ -299,13 +417,13 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         let head_txt = try { std.sys.Fs.read_text(positionals[1].clone())? } catch {
             _ => { std.sys.Stdio.eprintln("blood-sbom: cannot read ${positionals[1]}"); return 1u8 }
         }
-        let base_rep = match parse_snapshot_json(base_txt) {
+        let base_rep = match parse_any_sbom_json(base_txt) {
             .Ok(r) => r
-            .Err(e) => { std.sys.Stdio.eprintln("blood-sbom: bad base snapshot: $e"); return 1u8 }
+            .Err(e) => { std.sys.Stdio.eprintln("blood-sbom: bad base SBOM: $e"); return 1u8 }
         }
-        let head_rep = match parse_snapshot_json(head_txt) {
+        let head_rep = match parse_any_sbom_json(head_txt) {
             .Ok(r) => r
-            .Err(e) => { std.sys.Stdio.eprintln("blood-sbom: bad head snapshot: $e"); return 1u8 }
+            .Err(e) => { std.sys.Stdio.eprintln("blood-sbom: bad head SBOM: $e"); return 1u8 }
         }
         let diff = diff_reports(base_rep, head_rep)
         let rendered = if fmt == "json" {
@@ -334,9 +452,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         return 0u8
     }
 
-    if cmd == "bin" {
+    if cmd == "bin" || cmd == "archive" {
         if positionals.len() == 0u64 {
-            std.sys.Stdio.eprintln("blood-sbom: bin requires <FILE>")
+            std.sys.Stdio.eprintln("blood-sbom: $cmd requires <FILE>")
             return 2u8
         }
         let target = positionals[0].clone()
@@ -357,6 +475,11 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             deny_wasm_imports: deny_wasm
         }
         let reasons = evaluate_gate(rep, policy)
+        let pol_reasons = match check_org_policy_file(rep, policy_path, today_date) {
+            .Ok(vs) => vs
+            .Err(e) => { std.sys.Stdio.eprintln("blood-sbom: $e"); return 1u8 }
+        }
+        for v in pol_reasons { reasons.push(v.clone()) }
         if reasons.len() > 0u64 {
             for r in reasons { std.sys.Stdio.eprintln("blood-sbom gate failed: $r") }
             return 3u8
@@ -387,6 +510,11 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             deny_wasm_imports: deny_wasm
         }
         let reasons = evaluate_gate(rep, policy)
+        let pol_reasons = match check_org_policy_file(rep, policy_path, today_date) {
+            .Ok(vs) => vs
+            .Err(e) => { std.sys.Stdio.eprintln("blood-sbom: $e"); return 1u8 }
+        }
+        for v in pol_reasons { reasons.push(v.clone()) }
         if reasons.len() > 0u64 {
             for r in reasons { std.sys.Stdio.eprintln("blood-sbom gate failed: $r") }
             return 3u8

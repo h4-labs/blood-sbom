@@ -1,0 +1,102 @@
+// Manifest-vs-lockfile drift & dependency-confusion verifier (caps: []).
+// Detects:
+//   BSBOM-DRIFT-001: conflicting duplicate package names/URLs/commits in package.lock
+//   BSBOM-DRIFT-002: declared external Dep missing from package.lock
+//   BSBOM-DRIFT-003: capability mismatch between package.blood Dep.caps and package.lock caps
+//   BSBOM-DRIFT-004: locked dependency hash malformed (expected blake3:<64hex> or sha256:<64hex>)
+
+pub fn verify_lock_drift(bundle: ScanBundle) -> Vec<Finding> {
+    let findings: Vec<Finding> = []
+    if bundle.locked_deps.len() == 0u64 {
+        return findings
+    }
+    let key = derive_sip_key("blood-sbom:drift:v1", bundle.root_name)
+    let seen_idx: std.SecureMap<str, u64> = std.SecureMap.with_key(key)
+    let lock_caps: std.SecureMap<str, u16> = std.SecureMap.with_key(key)
+
+    // 1. Check duplicate/shadowed locked entries & hash format
+    for i in 0..bundle.locked_deps.len() {
+        let ld = bundle.locked_deps[i]
+        if ld.hash.len() > 0u64 {
+            let ok = if ld.hash.starts_with("blake3:") {
+                is_hex_len(ld.hash[7..ld.hash.len()].clone(), 64u64)
+            } else if ld.hash.starts_with("sha256:") {
+                is_hex_len(ld.hash[7..ld.hash.len()].clone(), 64u64)
+            } else {
+                is_hex_len(ld.hash, 64u64)
+            }
+            if !ok {
+                findings.push(Finding {
+                    rule_id: "BSBOM-DRIFT-004"
+                    severity: .High
+                    message: "Locked dependency '${ld.name}' has malformed digest format: '${ld.hash}'"
+                    component: ld.name.clone()
+                    file: "package.lock"
+                    line: 1u64
+                    evidence: ld.hash.clone()
+                })
+            }
+        }
+        match seen_idx.get_cloned_str(ld.name) {
+            .Some(prev_i) => {
+                let prev = bundle.locked_deps[prev_i]
+                if prev.commit != ld.commit || prev.url != ld.url || prev.hash != ld.hash {
+                    findings.push(Finding {
+                        rule_id: "BSBOM-DRIFT-001"
+                        severity: .Critical
+                        message: "Conflicting duplicate lock entry for '${ld.name}' (${prev.url}@${prev.commit} vs ${ld.url}@${ld.commit})"
+                        component: ld.name.clone()
+                        file: "package.lock"
+                        line: 1u64
+                        evidence: "shadowing/confusion"
+                    })
+                }
+            }
+            .None => {
+                seen_idx.insert(ld.name.clone(), i)
+                if ld.caps_declared {
+                    lock_caps.insert(ld.name.clone(), ld.caps_mask)
+                }
+            }
+        }
+    }
+
+    // 2. Compare declared external deps in every package.blood against package.lock
+    for pkg in bundle.packages {
+        for d in pkg.deps {
+            if d.source_kind == .Path || d.source_kind == .Workspace { continue }
+            if !seen_idx.contains_str(d.name) {
+                findings.push(Finding {
+                    rule_id: "BSBOM-DRIFT-002"
+                    severity: .Medium
+                    message: "External dependency '${d.name}' declared in '${pkg.name}' is absent from package.lock"
+                    component: d.name.clone()
+                    file: pkg.manifest_path.clone()
+                    line: 1u64
+                    evidence: "missing in package.lock"
+                })
+                continue
+            }
+            if d.caps_declared {
+                match lock_caps.get_cloned_str(d.name) {
+                    .Some(lc) => {
+                        let extra_in_lock = lc & (CAP_ALL ^ d.caps_mask)
+                        if extra_in_lock != 0u16 {
+                            findings.push(Finding {
+                                rule_id: "BSBOM-DRIFT-003"
+                                severity: .High
+                                message: "package.lock grants '${d.name}' caps [${cap_summary(extra_in_lock)}] exceeding manifest Dep.caps [${cap_summary(d.caps_mask)}]"
+                                component: d.name.clone()
+                                file: pkg.manifest_path.clone()
+                                line: 1u64
+                                evidence: "manifest=${cap_summary(d.caps_mask)} lock=${cap_summary(lc)}"
+                            })
+                        }
+                    }
+                    .None => {}
+                }
+            }
+        }
+    }
+    findings
+}

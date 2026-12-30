@@ -13,7 +13,7 @@ inputs:
   version:
     description: "blood-sbom release tag to download (SHA-256 verified)"
     required: false
-    default: "v0.2.0"
+    default: "v0.4.0"
   format:
     description: "Output format: cdx|spdx|vex|sarif|json|md|mermaid|dot"
     required: false
@@ -50,6 +50,14 @@ inputs:
     description: "Skip scanning .blood source files (manifests, lockfiles, and binaries only)"
     required: false
     default: "false"
+  policy:
+    description: "Optional path to declarative OrgPolicy JSON file"
+    required: false
+    default: ""
+  today:
+    description: "Reference YYYY-MM-DD date for policy allow_exceptions expiry"
+    required: false
+    default: ""
   write-step-summary:
     description: "Write Markdown summary to GITHUB_STEP_SUMMARY"
     required: false
@@ -113,11 +121,15 @@ runs:
         DENY_FFI: ${{ inputs.deny-ffi }}
         DENY_WASM: ${{ inputs.deny-wasm-imports }}
         NO_SRC: ${{ inputs.no-source-scan }}
+        POLICY: ${{ inputs.policy }}
+        TODAY: ${{ inputs.today }}
         WRITE_SUMMARY: ${{ inputs.write-step-summary }}
       run: |
         set -euo pipefail
         ARGS=(scan "$SCAN_PATH" --format "$SCAN_FMT" -o "$SCAN_OUT")
         [ -n "$SCAN_ADV" ] && ARGS+=(--advisories "$SCAN_ADV")
+        [ -n "$POLICY" ] && ARGS+=(--policy "$POLICY")
+        [ -n "$TODAY" ] && ARGS+=(--today "$TODAY")
         [ -n "$FAIL_ON" ] && ARGS+=(--fail-on "$FAIL_ON")
         [ "$DENY_TLS" = "true" ] && ARGS+=(--deny-unaudited-tls)
         [ "$DENY_CRYPTO" = "true" ] && ARGS+=(--deny-unaudited-crypto)

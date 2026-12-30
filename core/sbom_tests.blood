@@ -516,3 +516,335 @@ test "capgraph scales cleanly with 300 distinct locked deps and preserves taint"
     }
     assert tainted == 300u64
 }
+
+test "risk_symbols normalizes Mach-O and ELF suffixes and classifies risks" {
+    assert normalize_symbol("_execve") == "execve"
+    assert normalize_symbol("system@GLIBC_2.2.5") == "system"
+    assert classify_symbol("printf").is_none()
+    let rs = classify_symbols(["_execve", "execve@GLIBC_2.2.5", "dlopen", "CreateRemoteThread", "SSL_CTX_new", "strlen"])
+    assert rs.len() == 4u64
+    assert rs[0].category == "process_exec"
+    assert rs[1].category == "dynamic_load"
+    assert rs[2].category == "memory_exec"
+    assert rs[2].severity == .Critical
+    assert rs[3].category == "crypto_native"
+}
+
+test "archive inspects TAR with traversal, symlink, and gzip round-trip" {
+    assert is_unsafe_member_path("../evil")
+    assert is_unsafe_member_path("/etc/passwd")
+    assert is_unsafe_member_path("C:\\Windows\\cmd.exe")
+    assert is_unsafe_member_path("foo/bar\\baz")
+    assert !is_unsafe_member_path("lib/core.blood")
+
+    // Build a 1-file + 1-symlink USTAR tar (512 header + 512 body + 512 symlink + 1024 zero trailer)
+    let tar: Vec<u8> = Vec.filled(2560u64, 0u8)
+    let name1 = "../bad.txt"
+    for i in 0..name1.len() { tar[i] = name1.byte(i) }
+    let sz_oct = "00000000005"
+    for i in 0..sz_oct.len() { tar[124u64 + i] = sz_oct.byte(i) }
+    tar[156] = 48u8 // '0' regular file
+    let ust = "ustar"
+    for i in 0..ust.len() { tar[257u64 + i] = ust.byte(i) }
+    let body = "hello"
+    for i in 0..body.len() { tar[512u64 + i] = body.byte(i) }
+    // Symlink header at 1024
+    let name2 = "lnk"
+    for i in 0..name2.len() { tar[1024u64 + i] = name2.byte(i) }
+    tar[1024u64 + 156u64] = 50u8 // '2' symlink
+
+    let rep = inspect_tar(tar.view_of(), "evil.tar", "tar")
+    assert rep.entry_count == 2u64
+    assert rep.total_uncompressed == 5u64
+    assert rep.entries[0].is_traversal
+    assert rep.entries[1].is_symlink
+    assert rep.warnings.len() >= 2u64
+
+    // Round-trip through std.compress.gzip.compress -> inspect_archive
+    let gz = std.compress.gzip.compress(tar.view_of())
+    let gz_rep = inspect_archive(gz.view_of(), "evil.tar.gz") ?? { assert false; return }
+    assert gz_rep.format == "tar.gz"
+    assert gz_rep.entry_count == 2u64
+    assert gz_rep.warnings.len() >= 2u64
+}
+
+test "archive inspects Unix ar static library with GNU symbol index" {
+    let ar: Vec<u8> = []
+    let magic = "!<arch>\n"
+    for i in 0..magic.len() { ar.push(magic.byte(i)) }
+    // Member 1: "/" symbol table containing 2 symbols: "system\0dlopen\0"
+    let syms = "system\0dlopen\0"
+    let sym_sz: u64 = 12u64 + syms.len() // 4 count + 2*4 offsets + names
+    let hdr1 = "/               0           0     0     644     26        `\n"
+    assert hdr1.len() == 60u64
+    for i in 0..hdr1.len() { ar.push(hdr1.byte(i)) }
+    // count = 2 BE
+    ar.push(0u8); ar.push(0u8); ar.push(0u8); ar.push(2u8)
+    // 2 dummy offsets (8 bytes)
+    for _ in 0..8u64 { ar.push(0u8) }
+    for i in 0..syms.len() { ar.push(syms.byte(i)) }
+    // Member 2: "foo.o/" 4 bytes "data"
+    let hdr2 = "foo.o/          0           0     0     644     4         `\n"
+    for i in 0..hdr2.len() { ar.push(hdr2.byte(i)) }
+    let d = "data"
+    for i in 0..d.len() { ar.push(d.byte(i)) }
+    assert sym_sz == 26u64
+
+    let rep = inspect_archive(ar.view_of(), "libdemo.a") ?? { assert false; return }
+    assert rep.format == "ar"
+    assert rep.entry_count == 1u64
+    assert rep.ar_symbols.len() == 2u64
+    assert rep.ar_symbols[0] == "system"
+    assert rep.ar_symbols[1] == "dlopen"
+
+    // Ensure capgraph emits BSBOM-SYM-001 for static archive symbols
+    let b = empty_bundle("demo")
+    b.archives.push(rep)
+    let sr = analyze_bundle(b)
+    let found_sym = for f in sr.findings { if f.rule_id == "BSBOM-SYM-001" { break true } } else { false }
+    assert found_sym
+}
+
+test "archive inspects ZIP STORE entry and detects traversal" {
+    let z: Vec<u8> = []
+    let fn_s = "../drop.bin"
+    let data = "abcde"
+    // Local file header signature PK\x03\x04
+    z.push(0x50u8); z.push(0x4bu8); z.push(0x03u8); z.push(0x04u8)
+    // version(2), flags(2), method=0 STORE(2), mtime(2), mdate(2), crc(4)
+    for _ in 0..14u64 { z.push(0u8) }
+    // comp_sz=5 (4 LE), uncomp_sz=5 (4 LE)
+    z.push(5u8); z.push(0u8); z.push(0u8); z.push(0u8)
+    z.push(5u8); z.push(0u8); z.push(0u8); z.push(0u8)
+    // name_len=11 (2 LE), extra_len=0 (2 LE)
+    z.push(11u8); z.push(0u8); z.push(0u8); z.push(0u8)
+    for i in 0..fn_s.len() { z.push(fn_s.byte(i)) }
+    for i in 0..data.len() { z.push(data.byte(i)) }
+    let rep = inspect_archive(z.view_of(), "pack.zip") ?? { assert false; return }
+    assert rep.format == "zip"
+    assert rep.entry_count == 1u64
+    assert rep.entries[0].is_traversal
+    assert rep.total_uncompressed == 5u64
+}
+
+test "blood_ast extracts functions, extern symbols, tls backends, and over-privilege" {
+    let src = """
+extern service LibDemo {
+    fn run_it() = "demo_exec"
+}
+
+@export("api_entry")
+pub fn handle() needs { std.sys.Fs, std.sys.Net } fails { std.sys.IoError } {
+    let _ = tls.Disabled
+    let _ = std.sys.Fs.read_text("x")
+}
+
+fn helper() {
+    let x = 1
+}
+"""
+    let s = audit_blood_source_ast(src, "app.blood")
+    assert s.functions.len() == 2u64
+    assert s.functions[0].name == "handle"
+    assert s.functions[0].is_pub
+    assert s.functions[0].is_export
+    assert s.functions[1].name == "helper"
+    assert !s.functions[1].is_pub
+    assert s.extern_syms.len() == 1u64
+    assert s.extern_syms[0].c_symbol == "demo_exec"
+    assert s.observed_caps == (CAP_FS | CAP_NET)
+    assert s.uses_tls_disabled
+    assert overprivileged_caps(CAP_FS | CAP_NET | CAP_PROCESS, s.observed_caps) == CAP_PROCESS
+
+    // Single-line extern service must close immediately and not swallow subsequent functions
+    let oneline = """
+extern service LibZ { fn z_exec() = "z_exec" }
+pub fn fetch() needs { std.sys.Fs, std.sys.Net } {
+    let _ = tls.Disabled
+}
+"""
+    let s2 = audit_blood_source_ast(oneline, "one.blood")
+    assert s2.extern_syms.len() == 1u64
+    assert s2.extern_syms[0].c_symbol == "z_exec"
+    assert s2.functions.len() == 1u64
+    assert s2.functions[0].name == "fetch"
+    assert s2.observed_caps == (CAP_FS | CAP_NET)
+    assert s2.uses_tls_disabled
+}
+
+test "policy engine enforces org rules and active vs expired exceptions" {
+    let pol_json = """
+{
+  "allowed_caps": ["Fs", "Stdio"],
+  "denied_packages": ["sketchy"],
+  "require_toolchain_min": "0.0.27",
+  "deny_unaudited_tls": true,
+  "deny_native_risks": ["process_exec"],
+  "allow_exceptions": [
+    { "rule_id": "POLICY-DENY-PKG", "component": "sketchy", "reason": "temp", "expires": "2027-01-15" }
+  ]
+}
+"""
+    let pol = match parse_policy_json(pol_json) {
+        .Ok(p) => p
+        .Err(_) => { assert false; return }
+    }
+    let b = empty_bundle("svc")
+    b.toolchain = "0.0.26"
+    b.packages.push(PackageManifest {
+        name: "svc", version: "1.0.0", entry: "main", manifest_path: "package.blood",
+        toolchain: "0.0.26", caps_declared: true, caps_mask: CAP_FS | CAP_NET,
+        test_caps_declared: true, test_caps_mask: CAP_FS,
+        has_ffi: false, ffi_detail: "", deps: [], test_deps: [], grants: [],
+    })
+    b.locked_deps.push(LockedDep {
+        name: "sketchy", url: "https://github.com/example/s.git", version: "0.1.0",
+        ref_name: "refs/tags/v0.1.0", commit: "427981f4d5a53da52eaa1f70b75170bd23c2de46",
+        hash: "blake3:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        path: "", deps: [], caps_declared: true, caps_mask: CAP_STDIO, test_only: false,
+    })
+    let rep = analyze_bundle(b)
+    // Active exception hides POLICY-DENY-PKG on 2026-12-30, keeps allowed_caps + toolchain_min
+    let v_active = evaluate_org_policy(rep, pol, "2026-12-30")
+    assert v_active.len() == 2u64
+    // Expired exception on 2027-02-01 surfaces POLICY-DENY-PKG too
+    let v_exp = evaluate_org_policy(rep, pol, "2027-02-01")
+    assert v_exp.len() == 3u64
+}
+
+test "lock_verify detects BSBOM-DRIFT-001 through 004" {
+    let b = empty_bundle("drift")
+    b.packages.push(PackageManifest {
+        name: "drift", version: "1.0.0", entry: "main", manifest_path: "package.blood",
+        toolchain: "0.0.27", caps_declared: true, caps_mask: CAP_FS,
+        test_caps_declared: true, test_caps_mask: CAP_FS,
+        has_ffi: false, ffi_detail: "",
+        deps: [
+            DepSpec { name: "ext_a", source_kind: .Git, url: "https://example.com/a.git", ref_name: "", rev: "427981f4d5a53da52eaa1f70b75170bd23c2de46", path: "", caps_declared: true, caps_mask: CAP_FS, allow_ffi: false, allow_callbacks: [], test_only: false },
+            DepSpec { name: "missing_dep", source_kind: .Official, url: "", ref_name: "", rev: "", path: "", caps_declared: false, caps_mask: 0u16, allow_ffi: false, allow_callbacks: [], test_only: false },
+        ],
+        test_deps: [], grants: [],
+    })
+    b.locked_deps.push(LockedDep {
+        name: "ext_a", url: "https://example.com/a.git", version: "1.0.0", ref_name: "",
+        commit: "427981f4d5a53da52eaa1f70b75170bd23c2de46",
+        hash: "bad-digest", path: "", deps: [], caps_declared: true, caps_mask: CAP_FS | CAP_NET, test_only: false,
+    })
+    b.locked_deps.push(LockedDep {
+        name: "ext_a", url: "https://evil.example/a.git", version: "1.0.0", ref_name: "",
+        commit: "1111111111111111111111111111111111111111",
+        hash: "blake3:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        path: "", deps: [], caps_declared: true, caps_mask: CAP_FS, test_only: false,
+    })
+    let fs = verify_lock_drift(b)
+    let has_1 = for f in fs { if f.rule_id == "BSBOM-DRIFT-001" { break true } } else { false }
+    let has_2 = for f in fs { if f.rule_id == "BSBOM-DRIFT-002" { break true } } else { false }
+    let has_3 = for f in fs { if f.rule_id == "BSBOM-DRIFT-003" { break true } } else { false }
+    let has_4 = for f in fs { if f.rule_id == "BSBOM-DRIFT-004" { break true } } else { false }
+    assert has_1 && has_2 && has_3 && has_4
+}
+
+test "CycloneDX 1.6 ingest and cross-SBOM diff" {
+    let base_cdx = """
+{"bomFormat":"CycloneDX","specVersion":"1.6","metadata":{"component":{"name":"app","version":"1.0.0"}},"components":[{"type":"library","name":"http","version":"0.1.0","properties":[{"name":"blood:effective_caps","value":"Net"}]}]}
+"""
+    let head_cdx = """
+{"bomFormat":"CycloneDX","specVersion":"1.6","metadata":{"component":{"name":"app","version":"1.1.0"}},"components":[{"type":"library","name":"http","version":"0.2.0","properties":[{"name":"blood:effective_caps","value":"Fs,Net"},{"name":"blood:has_ffi","value":"true"}]},{"type":"library","name":"newpkg","version":"0.1.0","properties":[{"name":"blood:effective_caps","value":"Process"}]}]}
+"""
+    let br = match parse_any_sbom_json(base_cdx) { .Ok(r) => r, .Err(_) => { assert false; return } }
+    let hr = match parse_any_sbom_json(head_cdx) { .Ok(r) => r, .Err(_) => { assert false; return } }
+    let d = diff_reports(br, hr)
+    assert d.added_deps.len() == 1u64
+    assert d.widened_caps.len() == 1u64
+    assert d.new_ffi.len() == 1u64
+    assert d.net_new_caps_count == 2u64
+}
+
+test "rules catalog contains 31 unique rules and matches SARIF" {
+    let docs = all_rule_docs()
+    assert docs.len() == 31u64
+    for i in 0..docs.len() {
+        for j in (i + 1u64)..docs.len() {
+            assert docs[i].id != docs[j].id
+        }
+    }
+    assert explain_rule("BSBOM-DRIFT-001").is_some()
+    assert explain_rule("BSBOM-NOPE-999").is_none()
+}
+
+test "bininspect extracts ELF64 .dynsym UND import into risk_symbols" {
+    // Minimal ELF64 LE with 3 sections: 0=NULL, 1=.dynstr ("system\0"), 2=.dynsym (NULL + UND "system")
+    let e: Vec<u8> = Vec.filled(400u64, 0u8)
+    e[0] = 0x7fu8; e[1] = 69u8; e[2] = 76u8; e[3] = 70u8
+    e[4] = 2u8; e[5] = 1u8; e[16] = 3u8; e[18] = 62u8
+    // e_shoff = 128, e_shentsize = 64, e_shnum = 3
+    e[40] = 128u8
+    e[58] = 64u8
+    e[60] = 3u8
+    // Section 1 (.dynstr) at 128+64=192: sh_type=3, sh_offset=320, sh_size=16
+    e[192 + 4] = 3u8
+    e[192 + 24] = 64u8; e[192 + 25] = 1u8 // 320
+    e[192 + 32] = 16u8
+    // Section 2 (.dynsym) at 128+128=256: sh_type=11, sh_offset=336, sh_size=48, sh_link=1, sh_entsize=24
+    e[256 + 4] = 11u8
+    e[256 + 24] = 80u8; e[256 + 25] = 1u8 // 336
+    e[256 + 32] = 48u8
+    e[256 + 40] = 1u8
+    e[256 + 56] = 24u8
+    // .dynstr at 320: "\0system\0"
+    let s = "system"
+    for i in 0..s.len() { e[321u64 + i] = s.byte(i) }
+    // .dynsym[1] at 336+24=360: st_name=1, st_info=0x12 (STB_GLOBAL|STT_FUNC), st_shndx=0 (SHN_UNDEF)
+    e[360] = 1u8
+    e[364] = 0x12u8
+    let bi = inspect_binary(e.view_of(), "sym.so")
+    assert bi.risk_symbols.len() == 1u64
+    assert bi.risk_symbols[0].contains("system")
+}
+
+test "capgraph mitigates BSBOM-TLS-002 with tls.Disabled and flags BSBOM-CAP-002" {
+    let b = empty_bundle("hardened")
+    b.tls_disabled_explicit = true
+    b.fn_count = 3u64
+    b.observed_caps = CAP_STDIO
+    b.packages.push(PackageManifest {
+        name: "hardened", version: "0.1.0", entry: "main", manifest_path: "package.blood",
+        toolchain: "0.0.27", caps_declared: true, caps_mask: CAP_STDIO | CAP_NET,
+        test_caps_declared: true, test_caps_mask: CAP_STDIO,
+        has_ffi: false, ffi_detail: "", deps: [], test_deps: [], grants: [],
+    })
+    b.locked_deps.push(LockedDep {
+        name: "tls.io", url: "https://github.com/anomalyco/blood.git", version: "0.1.0",
+        ref_name: "refs/tags/v0.0.27", commit: "427981f4d5a53da52eaa1f70b75170bd23c2de46",
+        hash: "blake3:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        path: "pkg/tls/io", deps: [], caps_declared: false, caps_mask: 0u16, test_only: false,
+    })
+    let rep = analyze_bundle(b)
+    let tls_info = for f in rep.findings {
+        if f.rule_id == "BSBOM-TLS-002" && f.severity == .Info { break true }
+    } else { false }
+    let has_cap2 = for f in rep.findings {
+        if f.rule_id == "BSBOM-CAP-002" { break true }
+    } else { false }
+    assert tls_info && has_cap2
+}
+
+test "property: archive inspector never panics on random bytes" (seed: u64, mut random: std.Tape) {
+    let n = random.pick(128u64)
+    let bs: Vec<u8> = []
+    let hdr = random.pick(4u64)
+    if hdr == 0u64 && n >= 2u64 { bs.push(0x1fu8); bs.push(0x8bu8) }
+    else if hdr == 1u64 && n >= 4u64 { bs.push(0x28u8); bs.push(0xb5u8); bs.push(0x2fu8); bs.push(0xfdu8) }
+    else if hdr == 2u64 && n >= 4u64 { bs.push(0x50u8); bs.push(0x4bu8); bs.push(0x03u8); bs.push(0x04u8) }
+    let start = bs.len()
+    for _ in start..n {
+        bs.push(random.pick(256u64).to_u8())
+    }
+    match inspect_archive(bs.view_of(), "fuzz.bin") {
+        .Some(ar) => {
+            assert ar.entry_count <= MAX_ARCHIVE_ENTRIES
+            assert ar.total_uncompressed <= MAX_ARCHIVE_UNCOMPRESSED
+        }
+        .None => assert true
+    }
+}

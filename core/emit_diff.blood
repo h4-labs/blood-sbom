@@ -9,6 +9,14 @@ pub fn emit_snapshot_json(report: ScanReport, pretty: bool) -> str {
     push_kv_str(mut out, "toolchain", report.toolchain, true)
     push_kv_u64(mut out, "total_effective_caps", report.total_effective_caps.to_u64(), true)
     push_kv_str(mut out, "effective_caps_summary", cap_summary(report.total_effective_caps), true)
+    push_kv_u64(mut out, "observed_caps", report.observed_caps.to_u64(), true)
+    push_kv_str(mut out, "observed_caps_summary", cap_summary(report.observed_caps), true)
+    push_kv_u64(mut out, "recommended_caps", report.recommended_caps.to_u64(), true)
+    push_kv_str(mut out, "recommended_caps_summary", cap_summary(report.recommended_caps), true)
+    push_kv_u64(mut out, "fn_count", report.fn_count, true)
+    push_kv_u64(mut out, "pub_fn_count", report.pub_fn_count, true)
+    push_kv_bool(mut out, "tls_disabled_explicit", report.tls_disabled_explicit, true)
+    push_kv_bool(mut out, "tls_openssl_explicit", report.tls_openssl_explicit, true)
     push_kv_bool(mut out, "has_cycles", report.has_cycles, true)
     push_kv_u64(mut out, "files_scanned", report.files_scanned, true)
     push_kv_u64(mut out, "bytes_scanned", report.bytes_scanned, true)
@@ -83,10 +91,59 @@ pub fn emit_snapshot_json(report: ScanReport, pretty: bool) -> str {
         push_str_array(mut out, bi.imports.view_of())
         push_kv_key(mut out, "exports", true)
         push_str_array(mut out, bi.exports.view_of())
+        push_kv_key(mut out, "risk_symbols", true)
+        push_str_array(mut out, bi.risk_symbols.view_of())
         push_kv_key(mut out, "rpaths", true)
         push_str_array(mut out, bi.rpaths.view_of())
         push_kv_key(mut out, "warnings", true)
         push_str_array(mut out, bi.warnings.view_of())
+        out.push_byte(125u8)
+    }
+    out.push_byte(93u8)
+
+    push_kv_key(mut out, "archives", true)
+    out.push_byte(91u8)
+    for i in 0..report.archives.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        let ar = report.archives[i]
+        out.push_byte(123u8)
+        push_kv_str(mut out, "path", ar.path, false)
+        push_kv_str(mut out, "format", ar.format, true)
+        push_kv_u64(mut out, "entry_count", ar.entry_count, true)
+        push_kv_u64(mut out, "total_uncompressed", ar.total_uncompressed, true)
+        push_kv_bool(mut out, "truncated", ar.truncated, true)
+        push_kv_u64(mut out, "ar_symbol_count", ar.ar_symbols.len(), true)
+        push_kv_u64(mut out, "nested_binary_count", ar.nested_binaries.len(), true)
+        push_kv_key(mut out, "warnings", true)
+        push_str_array(mut out, ar.warnings.view_of())
+        push_kv_key(mut out, "entries", true)
+        out.push_byte(91u8)
+        let elim = if ar.entries.len() < 128u64 { ar.entries.len() } else { 128u64 }
+        for ei in 0..elim {
+            if ei > 0u64 { out.push_byte(44u8) }
+            let en = ar.entries[ei]
+            out.push_byte(123u8)
+            push_kv_str(mut out, "path", en.path, false)
+            push_kv_u64(mut out, "size", en.size, true)
+            push_kv_str(mut out, "format", en.format, true)
+            push_kv_bool(mut out, "is_traversal", en.is_traversal, true)
+            out.push_byte(125u8)
+        }
+        out.push_byte(93u8)
+        out.push_byte(125u8)
+    }
+    out.push_byte(93u8)
+
+    push_kv_key(mut out, "extern_syms", true)
+    out.push_byte(91u8)
+    for i in 0..report.extern_syms.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        let es = report.extern_syms[i]
+        out.push_byte(123u8)
+        push_kv_str(mut out, "service", es.service_name, false)
+        push_kv_str(mut out, "symbol", es.c_symbol, true)
+        push_kv_str(mut out, "file", es.file, true)
+        push_kv_u64(mut out, "line", es.line, true)
         out.push_byte(125u8)
     }
     out.push_byte(93u8)
@@ -232,6 +289,7 @@ pub fn parse_snapshot_json(src: str) -> Result<ScanReport, str> {
                             size_bytes: json_u64_or(it, "size_bytes", 0u64)
                             imports: imps
                             exports: []
+                            risk_symbols: []
                             rpaths: []
                             interp: json_str_or(it, "interp", "")
                             soname: json_str_or(it, "soname", "")
@@ -291,7 +349,15 @@ pub fn parse_snapshot_json(src: str) -> Result<ScanReport, str> {
         thorn_packages: []
         thorn_sources: []
         binaries: binaries
+        archives: []
         unaudited_hits: []
+        observed_caps: (json_u64_or(root, "observed_caps", 0u64)).to_u16()
+        recommended_caps: (json_u64_or(root, "recommended_caps", 0u64)).to_u16()
+        fn_count: json_u64_or(root, "fn_count", 0u64)
+        pub_fn_count: json_u64_or(root, "pub_fn_count", 0u64)
+        extern_syms: []
+        tls_disabled_explicit: json_bool_or(root, "tls_disabled_explicit", false)
+        tls_openssl_explicit: json_bool_or(root, "tls_openssl_explicit", false)
         findings: findings
         vex: []
         total_effective_caps: total_caps
@@ -307,8 +373,11 @@ pub fn emit_markdown_summary(report: ScanReport) -> str {
     out.push_str("# blood-sbom report: ${report.root_name}\n\n")
     let tc = if report.toolchain.len() > 0u64 { report.toolchain.clone() } else { "unpinned" }
     out.push_str("- **Toolchain:** $tc\n")
-    out.push_str("- **Components:** ${report.nodes.len()} (thorn: ${report.thorn_packages.len()}, binaries: ${report.binaries.len()})\n")
-    out.push_str("- **Effective non-test caps:** `${cap_summary(report.total_effective_caps)}`\n")
+    out.push_str("- **Components:** ${report.nodes.len()} (thorn: ${report.thorn_packages.len()}, binaries: ${report.binaries.len()}, archives: ${report.archives.len()})\n")
+    out.push_str("- **Effective non-test caps:** `${cap_summary(report.total_effective_caps)}` | **Observed in source:** `${cap_summary(report.observed_caps)}`\n")
+    if report.fn_count > 0u64 {
+        out.push_str("- **Functions:** ${report.fn_count} (${report.pub_fn_count} pub) | **Extern C symbols:** ${report.extern_syms.len()}\n")
+    }
     let cyc = if report.has_cycles { "yes" } else { "no" }
     out.push_str("- **Cycles:** $cyc\n")
     out.push_str("- **Findings:** ${report.findings.len()} | **VEX statements:** ${report.vex.len()}\n\n")

@@ -241,6 +241,7 @@ pub struct BinInfo {
     pub size_bytes: u64
     pub imports: Vec<str>
     pub exports: Vec<str>
+    pub risk_symbols: Vec<str>
     pub rpaths: Vec<str>
     pub interp: str
     pub soname: str
@@ -324,7 +325,15 @@ pub struct ScanBundle {
     pub locked_deps: Vec<LockedDep>
     pub thorn_locks: Vec<ThornLock>
     pub binaries: Vec<BinInfo>
+    pub archives: Vec<ArchiveReport>
     pub unaudited_hits: Vec<UnauditedHit>
+    pub observed_caps: u16
+    pub fn_count: u64
+    pub pub_fn_count: u64
+    pub extern_syms: Vec<ExternSym>
+    pub tls_unaudited_explicit: bool
+    pub tls_disabled_explicit: bool
+    pub tls_openssl_explicit: bool
     pub advisories: Vec<Advisory>
     pub parse_warnings: Vec<str>
     pub files_scanned: u64
@@ -340,7 +349,15 @@ pub struct ScanReport {
     pub thorn_packages: Vec<ThornPackage>
     pub thorn_sources: Vec<ThornSource>
     pub binaries: Vec<BinInfo>
+    pub archives: Vec<ArchiveReport>
     pub unaudited_hits: Vec<UnauditedHit>
+    pub observed_caps: u16
+    pub recommended_caps: u16
+    pub fn_count: u64
+    pub pub_fn_count: u64
+    pub extern_syms: Vec<ExternSym>
+    pub tls_disabled_explicit: bool
+    pub tls_openssl_explicit: bool
     pub findings: Vec<Finding>
     pub vex: Vec<VexStatement>
     pub total_effective_caps: u16
@@ -376,7 +393,15 @@ pub fn empty_bundle(name: str) -> ScanBundle {
         locked_deps: []
         thorn_locks: []
         binaries: []
+        archives: []
         unaudited_hits: []
+        observed_caps: 0u16
+        fn_count: 0u64
+        pub_fn_count: 0u64
+        extern_syms: []
+        tls_unaudited_explicit: false
+        tls_disabled_explicit: false
+        tls_openssl_explicit: false
         advisories: []
         parse_warnings: []
         files_scanned: 0u64

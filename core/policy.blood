@@ -1,0 +1,235 @@
+// Declarative JSON policy engine for blood-sbom (caps: [], deps: []).
+// Supports:
+//   allowed_caps, denied_packages, require_pinned_sha, require_toolchain_min,
+//   deny_rwx, deny_non_pie, deny_unsigned, deny_unaudited_tls, deny_unaudited_crypto,
+//   deny_ffi, deny_wasm_imports, deny_native_risks, allow_exceptions (with expires YYYY-MM-DD)
+
+@derive(Eq, Show)
+pub struct PolicyException {
+    pub rule_id: str
+    pub component: str
+    pub reason: str
+    pub expires: str
+}
+
+@derive(Eq, Show)
+pub struct OrgPolicy {
+    pub allowed_caps_set: bool
+    pub allowed_caps: u16
+    pub denied_packages: Vec<str>
+    pub require_pinned_sha: bool
+    pub require_toolchain_min: str
+    pub deny_rwx: bool
+    pub deny_non_pie: bool
+    pub deny_unsigned: bool
+    pub deny_unaudited_tls: bool
+    pub deny_unaudited_crypto: bool
+    pub deny_ffi: bool
+    pub deny_wasm_imports: bool
+    pub deny_native_risks: Vec<str>
+    pub exceptions: Vec<PolicyException>
+}
+
+pub fn default_policy() -> OrgPolicy {
+    OrgPolicy {
+        allowed_caps_set: false
+        allowed_caps: CAP_ALL
+        denied_packages: []
+        require_pinned_sha: false
+        require_toolchain_min: ""
+        deny_rwx: false
+        deny_non_pie: false
+        deny_unsigned: false
+        deny_unaudited_tls: false
+        deny_unaudited_crypto: false
+        deny_ffi: false
+        deny_wasm_imports: false
+        deny_native_risks: []
+        exceptions: []
+    }
+}
+
+pub fn parse_policy_json(src: str) -> Result<OrgPolicy, str> {
+    let bytes = std.bytes.of_str(src)
+    let root = std.json.Cursor.new(bytes.view_of())
+    let kind = try { root.kind()? } catch { std.json.Bad { .. } => return .Err("invalid policy JSON") }
+    if kind != .Object {
+        return .Err("policy root must be a JSON object")
+    }
+    let pol = default_policy()
+    match json_opt_field(root, "allowed_caps") {
+        .Some(ac) => {
+            let cur = ac
+            let mask: u16 = 0u16
+            loop (k: u64 = 0u64) {
+                if k >= 32u64 { break }
+                match json_next_elem(mut cur) {
+                    .Some(el) => {
+                        mask = mask | cap_bit(json_as_str(el))
+                        continue(k + 1u64)
+                    }
+                    .None => break
+                }
+            }
+            pol.allowed_caps_set = true
+            pol.allowed_caps = mask
+        }
+        .None => {}
+    }
+    match json_opt_field(root, "denied_packages") {
+        .Some(dp) => {
+            let cur = dp
+            loop (k: u64 = 0u64) {
+                if k >= 1024u64 { break }
+                match json_next_elem(mut cur) {
+                    .Some(el) => {
+                        let s = json_as_str(el)
+                        if s.len() > 0u64 { pol.denied_packages.push(s) }
+                        continue(k + 1u64)
+                    }
+                    .None => break
+                }
+            }
+        }
+        .None => {}
+    }
+    match json_opt_field(root, "deny_native_risks") {
+        .Some(nr) => {
+            let cur = nr
+            loop (k: u64 = 0u64) {
+                if k >= 64u64 { break }
+                match json_next_elem(mut cur) {
+                    .Some(el) => {
+                        let s = json_as_str(el)
+                        if s.len() > 0u64 { pol.deny_native_risks.push(s) }
+                        continue(k + 1u64)
+                    }
+                    .None => break
+                }
+            }
+        }
+        .None => {}
+    }
+    match json_opt_field(root, "allow_exceptions") {
+        .Some(ex) => {
+            let cur = ex
+            loop (k: u64 = 0u64) {
+                if k >= 512u64 { break }
+                match json_next_elem(mut cur) {
+                    .Some(el) => {
+                        let rid = json_str_or(el, "rule_id", "")
+                        let comp = json_str_or(el, "component", "")
+                        let reason = json_str_or(el, "reason", "")
+                        let expires = json_str_or(el, "expires", "")
+                        if rid.len() > 0u64 && expires.len() == 10u64 {
+                            pol.exceptions.push(PolicyException {
+                                rule_id: rid
+                                component: comp
+                                reason: reason
+                                expires: expires
+                            })
+                        }
+                        continue(k + 1u64)
+                    }
+                    .None => break
+                }
+            }
+        }
+        .None => {}
+    }
+    pol.require_pinned_sha = json_bool_or(root, "require_pinned_sha", false)
+    pol.require_toolchain_min = json_str_or(root, "require_toolchain_min", "")
+    pol.deny_rwx = json_bool_or(root, "deny_rwx", false)
+    pol.deny_non_pie = json_bool_or(root, "deny_non_pie", false)
+    pol.deny_unsigned = json_bool_or(root, "deny_unsigned", false)
+    pol.deny_unaudited_tls = json_bool_or(root, "deny_unaudited_tls", false)
+    pol.deny_unaudited_crypto = json_bool_or(root, "deny_unaudited_crypto", false)
+    pol.deny_ffi = json_bool_or(root, "deny_ffi", false)
+    pol.deny_wasm_imports = json_bool_or(root, "deny_wasm_imports", false)
+    .Ok(pol)
+}
+
+fn is_exception_active(pol: OrgPolicy, rule_id: str, component: str, today: str) -> bool {
+    for ex in pol.exceptions {
+        if ex.rule_id == rule_id && (ex.component == "*" || ex.component == component) {
+            // YYYY-MM-DD lexicographical comparison
+            if today.len() == 10u64 && ex.expires >= today {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// Evaluates an OrgPolicy against a ScanReport, returning violation strings (empty = pass).
+pub fn evaluate_org_policy(report: ScanReport, pol: OrgPolicy, today: str) -> Vec<str> {
+    let violations: Vec<str> = []
+
+    if pol.allowed_caps_set {
+        let excess = report.total_effective_caps & (CAP_ALL ^ pol.allowed_caps)
+        if excess != 0u16 && !is_exception_active(pol, "POLICY-CAP", report.root_name, today) {
+            violations.push("policy[allowed_caps]: disallowed capabilities [${cap_summary(excess)}]")
+        }
+    }
+
+    if pol.require_toolchain_min.len() > 0u64 {
+        if report.toolchain.len() == 0u64 {
+            violations.push("policy[require_toolchain_min]: workspace omits toolchain pin (min ${pol.require_toolchain_min})")
+        } else {
+            match (parse_semver(report.toolchain), parse_semver(pol.require_toolchain_min)) {
+                (.Some(cur_v), .Some(min_v)) => {
+                    if cmp_semver(cur_v, min_v) < 0i64 {
+                        violations.push("policy[require_toolchain_min]: pinned ${report.toolchain} < required ${pol.require_toolchain_min}")
+                    }
+                }
+                _ => violations.push("policy[require_toolchain_min]: unparseable toolchain version ${report.toolchain}")
+            }
+        }
+    }
+
+    for n in report.nodes {
+        for dp in pol.denied_packages {
+            if n.name == dp && !is_exception_active(pol, "POLICY-DENY-PKG", n.name, today) {
+                violations.push("policy[denied_packages]: forbidden dependency '${n.name}'")
+            }
+        }
+        if pol.require_pinned_sha && n.unpinned && !is_exception_active(pol, "BSBOM-PIN-002", n.name, today) {
+            violations.push("policy[require_pinned_sha]: unpinned dependency '${n.name}'")
+        }
+        if pol.deny_unaudited_tls && !n.test_only && n.uses_unaudited_tls && !is_exception_active(pol, "BSBOM-TLS-002", n.name, today) {
+            violations.push("policy[deny_unaudited_tls]: '${n.name}' reaches unaudited Blood TLS")
+        }
+        if pol.deny_unaudited_crypto && !n.test_only && n.uses_unaudited_crypto && !is_exception_active(pol, "BSBOM-CRYPTO-002", n.name, today) {
+            violations.push("policy[deny_unaudited_crypto]: '${n.name}' reaches unaudited Blood crypto")
+        }
+        if pol.deny_ffi && !n.test_only && (n.allow_ffi || n.has_ffi) && !is_exception_active(pol, "BSBOM-FFI-001", n.name, today) {
+            violations.push("policy[deny_ffi]: '${n.name}' uses or grants native FFI")
+        }
+    }
+
+    for bi in report.binaries {
+        if pol.deny_rwx && bi.has_rwx && !is_exception_active(pol, "BSBOM-BIN-001", bi.path, today) {
+            violations.push("policy[deny_rwx]: '${bi.path}' has RWX memory")
+        }
+        if pol.deny_non_pie && bi.format != "wasm32" && bi.format != "raw" && !bi.is_pie && !is_exception_active(pol, "BSBOM-BIN-003", bi.path, today) {
+            violations.push("policy[deny_non_pie]: '${bi.path}' is not PIE/ASLR")
+        }
+        if pol.deny_unsigned && bi.format != "wasm32" && bi.format != "raw" && !bi.is_signed && !is_exception_active(pol, "POLICY-UNSIGNED", bi.path, today) {
+            violations.push("policy[deny_unsigned]: '${bi.path}' lacks code signature")
+        }
+        if pol.deny_wasm_imports && bi.format == "wasm32" && bi.wasm_import_count > 0u64 {
+            violations.push("policy[deny_wasm_imports]: '${bi.path}' declares ${bi.wasm_import_count} host import(s)")
+        }
+        if pol.deny_native_risks.len() > 0u64 {
+            let rsyms = classify_symbols(bi.imports)
+            for rs in rsyms {
+                for denied_cat in pol.deny_native_risks {
+                    if rs.category == denied_cat && !is_exception_active(pol, "BSBOM-SYM-001", bi.path, today) {
+                        violations.push("policy[deny_native_risks]: '${bi.path}' imports ${rs.symbol} (${rs.category})")
+                    }
+                }
+            }
+        }
+    }
+    violations
+}

@@ -81,7 +81,8 @@ pub fn emit_spdx(report: ScanReport, pretty: bool) -> str {
         push_kv_str(mut out, "type", "software_File", false)
         push_kv_str(mut out, "spdxId", bid, true)
         push_kv_str(mut out, "name", bi.path, true)
-        push_kv_str(mut out, "comment", "format=${bi.format} arch=${bi.arch} rwx=${bi.has_rwx} wasm_imports=${bi.wasm_import_count}", true)
+        let risk_s = if bi.risk_symbols.len() > 0u64 { " risk_symbols=${std.text.join(bi.risk_symbols, ",")}" } else { "" }
+        push_kv_str(mut out, "comment", "format=${bi.format} arch=${bi.arch} rwx=${bi.has_rwx} wasm_imports=${bi.wasm_import_count}$risk_s", true)
         if bi.sha256.len() == 64u64 {
             push_kv_key(mut out, "verifiedUsing", true)
             out.push_str("[{")
@@ -90,6 +91,18 @@ pub fn emit_spdx(report: ScanReport, pretty: bool) -> str {
             push_kv_str(mut out, "hashValue", bi.sha256, true)
             out.push_str("}]")
         }
+        out.push_byte(125u8)
+    }
+
+    // Archive artifacts
+    for ar in report.archives {
+        let aid = "$doc_id#arch-${safe_id(ar.path)}"
+        out.push_byte(44u8)
+        out.push_byte(123u8)
+        push_kv_str(mut out, "type", "software_File", false)
+        push_kv_str(mut out, "spdxId", aid, true)
+        push_kv_str(mut out, "name", ar.path, true)
+        push_kv_str(mut out, "comment", "archive_format=${ar.format} entries=${ar.entry_count} uncompressed=${ar.total_uncompressed} ar_symbols=${ar.ar_symbols.len()} nested_bins=${ar.nested_binaries.len()}", true)
         out.push_byte(125u8)
     }
 

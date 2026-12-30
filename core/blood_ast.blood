@@ -1,0 +1,270 @@
+// Function-level Blood source analyzer & least-privilege capability auditor (caps: []).
+// Extracts `fn`/`pub fn` signatures with `needs { ... }` / `fails { ... }`,
+// `extern service` bindings, `@export` / `@c_fn` boundaries, `tls.Unaudited` /
+// `tls.Disabled` / `tls.openssl` backend selections (Blood 0.0.27+), and computes
+// actual host capabilities referenced vs manifest `caps` (over-privilege detection).
+
+@derive(Eq, Show)
+pub struct BloodFnSig {
+    pub name: str
+    pub is_pub: bool
+    pub file: str
+    pub line: u64
+    pub needs_mask: u16
+    pub needs_raw: str
+    pub fails_raw: str
+    pub is_export: bool
+    pub is_signal_safe: bool
+}
+
+@derive(Eq, Show)
+pub struct ExternSym {
+    pub service_name: str
+    pub c_symbol: str
+    pub file: str
+    pub line: u64
+}
+
+@derive(Eq, Show)
+pub struct SourceAuditSummary {
+    pub functions: Vec<BloodFnSig>
+    pub extern_syms: Vec<ExternSym>
+    pub observed_caps: u16
+    pub uses_tls_unaudited: bool
+    pub uses_tls_disabled: bool
+    pub uses_tls_openssl: bool
+    pub uses_crypto_openssl: bool
+    pub uses_std_unsafe: bool
+    pub uses_libc: bool
+}
+
+fn cap_from_needs_text(needs_txt: str) -> u16 {
+    let mask: u16 = 0u16
+    if needs_txt.contains("std.sys.Host") { return CAP_ALL }
+    if needs_txt.contains("std.sys.Fs") { mask = mask | CAP_FS }
+    if needs_txt.contains("std.sys.Net") || needs_txt.contains("std.sys.Dns") || needs_txt.contains("std.sys.Unix") {
+        mask = mask | CAP_NET
+    }
+    if needs_txt.contains("std.sys.Process") || needs_txt.contains("std.sys.Signals") {
+        mask = mask | CAP_PROCESS
+    }
+    if needs_txt.contains("std.sys.Env") || needs_txt.contains("std.os.args") {
+        mask = mask | CAP_ENV
+    }
+    if needs_txt.contains("std.sys.Stdio") { mask = mask | CAP_STDIO }
+    if needs_txt.contains("std.sys.Tty") { mask = mask | CAP_TTY }
+    if needs_txt.contains("std.sys.Clock") { mask = mask | CAP_CLOCK }
+    if needs_txt.contains("std.sys.Random") { mask = mask | CAP_RANDOM }
+    if needs_txt.contains("std.sys.Poll") || needs_txt.contains("std.tasks") {
+        mask = mask | CAP_SCHEDULER
+    }
+    mask
+}
+
+fn extract_braced_after(line: str, kw: str) -> str {
+    let pos = match (try line.find(kw)) {
+        .Ok(p) => p + kw.len()
+        .Err(_) => return ""
+    }
+    let lb = match (try line.find_from("{", pos)) {
+        .Ok(p) => p + 1u64
+        .Err(_) => return ""
+    }
+    let rb = match (try line.find_from("}", lb)) {
+        .Ok(p) => p
+        .Err(_) => return ""
+    }
+    if rb <= lb { return "" }
+    line[lb..rb].trim()
+}
+
+fn extract_fn_name(code: str) -> Option<(str, bool)> {
+    let t = code.trim()
+    let is_pub = t.starts_with("pub ")
+    let rest = if is_pub { t[4..t.len()].trim() } else { t }
+    if !rest.starts_with("fn ") {
+        return .None
+    }
+    let after = rest[3..rest.len()].trim()
+    let buf = std.bytes.Bytes.new()
+    for i in 0..after.len() {
+        let c = after.byte(i)
+        let ok = (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8)
+            || (c >= 48u8 && c <= 57u8) || c == 95u8 || c == 46u8
+        if !ok { break }
+        buf.push_byte(c)
+    }
+    let nm = std.text.from_utf8_lossy(buf.view_of())
+    if nm.len() == 0u64 { return .None }
+    .Some((nm, is_pub))
+}
+
+fn extract_quoted_c_sym(line: str) -> str {
+    let eq_pos = match (try line.find("=")) {
+        .Ok(p) => p + 1u64
+        .Err(_) => return ""
+    }
+    let q1 = match (try line.find_from("\"", eq_pos)) {
+        .Ok(p) => p + 1u64
+        .Err(_) => return ""
+    }
+    let q2 = match (try line.find_from("\"", q1)) {
+        .Ok(p) => p
+        .Err(_) => return ""
+    }
+    if q2 <= q1 { return "" }
+    line[q1..q2].clone()
+}
+
+/// Performs structured signature, effect, FFI-symbol, and TLS-backend audit on a Blood file.
+pub fn audit_blood_source_ast(src: str, file_path: str) -> SourceAuditSummary {
+    let functions: Vec<BloodFnSig> = []
+    let extern_syms: Vec<ExternSym> = []
+    let observed_caps: u16 = 0u16
+    let uses_tls_unaudited = false
+    let uses_tls_disabled = false
+    let uses_tls_openssl = false
+    let uses_crypto_openssl = false
+    let uses_std_unsafe = false
+    let uses_libc = false
+
+    let is_test = file_path.ends_with("_tests.blood") || file_path.ends_with("_spec.blood") || file_path.contains("/tests/")
+    let lines = src.lines()
+    let in_block = false
+    let in_extern_svc = false
+    let cur_extern = ""
+    let pending_export = false
+    let pending_sig_safe = false
+
+    let limit = if lines.len() < 100000u64 { lines.len() } else { 100000u64 }
+    for idx in 0..limit {
+        let raw_line = lines[idx]
+        let (code, next_block) = strip_comments_and_strings(raw_line, in_block)
+        in_block = next_block
+        let trimmed = code.trim()
+        if trimmed.len() == 0u64 { continue }
+        let ln = idx + 1u64
+
+        // Track Blood 0.0.27 explicit TLS/crypto backends (non-test code)
+        if !is_test {
+            if trimmed.contains("tls.Unaudited") { uses_tls_unaudited = true }
+            if trimmed.contains("tls.Disabled") { uses_tls_disabled = true }
+            if trimmed.contains("tls.openssl") { uses_tls_openssl = true }
+            if trimmed.contains("crypto.openssl") { uses_crypto_openssl = true }
+            if trimmed.contains("std.Unsafe") { uses_std_unsafe = true }
+            if trimmed.contains("std.os.Libc") { uses_libc = true }
+            if trimmed.contains("std.sys.Fs.") { observed_caps = observed_caps | CAP_FS }
+            if trimmed.contains("std.sys.Net.") || trimmed.contains("std.sys.Dns.") { observed_caps = observed_caps | CAP_NET }
+            if trimmed.contains("std.sys.Process.") { observed_caps = observed_caps | CAP_PROCESS }
+            if trimmed.contains("std.sys.Env.") || trimmed.contains("std.os.args(") || trimmed.contains("std.os.env(") {
+                observed_caps = observed_caps | CAP_ENV
+            }
+            if trimmed.contains("std.sys.Stdio.") { observed_caps = observed_caps | CAP_STDIO }
+            if trimmed.contains("std.sys.Tty.") { observed_caps = observed_caps | CAP_TTY }
+            if trimmed.contains("std.sys.Clock.") { observed_caps = observed_caps | CAP_CLOCK }
+            if trimmed.contains("std.sys.Random.") { observed_caps = observed_caps | CAP_RANDOM }
+            if trimmed.contains("std.sys.Host") { observed_caps = CAP_ALL }
+        }
+
+        if trimmed.contains("@export") || trimmed.contains("@c_fn") {
+            pending_export = true
+            pending_sig_safe = raw_line.contains("signal_safe: true")
+        }
+
+        if trimmed.starts_with("extern service ") {
+            let after = trimmed[15..trimmed.len()].trim()
+            let buf = std.bytes.Bytes.new()
+            for k in 0..after.len() {
+                let c = after.byte(k)
+                if (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8) || (c >= 48u8 && c <= 57u8) || c == 95u8 {
+                    buf.push_byte(c)
+                } else {
+                    break
+                }
+            }
+            cur_extern = std.text.from_utf8_lossy(buf.view_of())
+            let inline_sym = extract_quoted_c_sym(raw_line)
+            if inline_sym.len() > 0u64 && extern_syms.len() < 1024u64 {
+                extern_syms.push(ExternSym {
+                    service_name: cur_extern.clone()
+                    c_symbol: inline_sym
+                    file: file_path.clone()
+                    line: ln
+                })
+            }
+            if !trimmed.contains("}") {
+                in_extern_svc = true
+            } else {
+                cur_extern = ""
+            }
+            continue
+        }
+
+        if in_extern_svc {
+            if trimmed.contains("}") {
+                in_extern_svc = false
+                cur_extern = ""
+            } else if trimmed.starts_with("fn ") {
+                let csym = extract_quoted_c_sym(raw_line)
+                if csym.len() > 0u64 && extern_syms.len() < 1024u64 {
+                    extern_syms.push(ExternSym {
+                        service_name: cur_extern.clone()
+                        c_symbol: csym
+                        file: file_path.clone()
+                        line: ln
+                    })
+                }
+            }
+            continue
+        }
+
+        if !is_test {
+            match extract_fn_name(trimmed) {
+                .Some((fname, is_pub)) => {
+                    let needs_raw = extract_braced_after(trimmed, "needs")
+                    let fails_raw = extract_braced_after(trimmed, "fails")
+                    let nmask = cap_from_needs_text(needs_raw)
+                    observed_caps = observed_caps | nmask
+                    if functions.len() < 4096u64 {
+                        functions.push(BloodFnSig {
+                            name: fname
+                            is_pub: is_pub
+                            file: file_path.clone()
+                            line: ln
+                            needs_mask: nmask
+                            needs_raw: needs_raw
+                            fails_raw: fails_raw
+                            is_export: pending_export
+                            is_signal_safe: pending_sig_safe
+                        })
+                    }
+                    pending_export = false
+                    pending_sig_safe = false
+                }
+                .None => {
+                    if !trimmed.starts_with("@") {
+                        pending_export = false
+                        pending_sig_safe = false
+                    }
+                }
+            }
+        }
+    }
+
+    SourceAuditSummary {
+        functions: functions
+        extern_syms: extern_syms
+        observed_caps: observed_caps
+        uses_tls_unaudited: uses_tls_unaudited
+        uses_tls_disabled: uses_tls_disabled
+        uses_tls_openssl: uses_tls_openssl
+        uses_crypto_openssl: uses_crypto_openssl
+        uses_std_unsafe: uses_std_unsafe
+        uses_libc: uses_libc
+    }
+}
+
+/// Computes over-privileged capability bits: declared in manifest but never observed in source.
+pub fn overprivileged_caps(declared_mask: u16, observed_mask: u16) -> u16 {
+    declared_mask & (CAP_ALL ^ observed_mask)
+}

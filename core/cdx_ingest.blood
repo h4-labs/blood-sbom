@@ -1,0 +1,180 @@
+// CycloneDX 1.5/1.6/1.7 JSON ingest so `blood-sbom diff` works on ANY CycloneDX SBOM,
+// not just blood-sbom-snapshot/v1 files (caps: []).
+
+fn parse_cdx_caps_str(raw: str) -> u16 {
+    if raw == "none" || raw == "undeclared" || raw.len() == 0u64 {
+        return 0u16
+    }
+    let mask: u16 = 0u16
+    for tok in raw.split(",") {
+        mask = mask | cap_bit(tok.trim())
+    }
+    mask
+}
+
+/// Parses either `blood-sbom-snapshot/v1` OR CycloneDX 1.5/1.6/1.7 JSON into ScanReport.
+pub fn parse_any_sbom_json(src: str) -> Result<ScanReport, str> {
+    let bytes = std.bytes.of_str(src)
+    let root = std.json.Cursor.new(bytes.view_of())
+    let bom_fmt = json_str_or(root, "bomFormat", "")
+    if bom_fmt != "CycloneDX" {
+        return parse_snapshot_json(src)
+    }
+    let root_name = match json_opt_field(root, "metadata") {
+        .Some(mc) => match json_opt_field(mc, "component") {
+            .Some(cc) => json_str_or(cc, "name", "cyclonedx-root")
+            .None => "cyclonedx-root"
+        }
+        .None => "cyclonedx-root"
+    }
+    let root_ver = match json_opt_field(root, "metadata") {
+        .Some(mc) => match json_opt_field(mc, "component") {
+            .Some(cc) => json_str_or(cc, "version", "0.0.0")
+            .None => "0.0.0"
+        }
+        .None => "0.0.0"
+    }
+    let nodes: Vec<EffectiveNode> = []
+    let binaries: Vec<BinInfo> = []
+    let total_caps: u16 = 0u16
+
+    match json_opt_field(root, "components") {
+        .Some(cc) => {
+            let cur = cc
+            loop (k: u64 = 0u64) {
+                if k >= 16384u64 { break }
+                match json_next_elem(mut cur) {
+                    .Some(it) => {
+                        let ctype = json_str_or(it, "type", "library")
+                        let cname = json_str_or(it, "name", "")
+                        let cver = json_str_or(it, "version", "0.0.0")
+                        let purl = json_str_or(it, "purl", "")
+                        let scope = json_str_or(it, "scope", "required")
+                        let eff_caps: u16 = 0u16
+                        let allow_ffi = false
+                        let has_ffi = false
+                        let uses_crypto = false
+                        let uses_tls = false
+                        let commit = ""
+                        let hash = ""
+                        match json_opt_field(it, "hashes") {
+                            .Some(hc) => {
+                                let hcur = hc
+                                match json_next_elem(mut hcur) {
+                                    .Some(h0) => { hash = json_str_or(h0, "content", "") }
+                                    .None => {}
+                                }
+                            }
+                            .None => {}
+                        }
+                        match json_opt_field(it, "properties") {
+                            .Some(pc) => {
+                                let pcur = pc
+                                loop (pi: u64 = 0u64) {
+                                    if pi >= 64u64 { break }
+                                    match json_next_elem(mut pcur) {
+                                        .Some(pr) => {
+                                            let pn = json_str_or(pr, "name", "")
+                                            let pv = json_str_or(pr, "value", "")
+                                            match pn {
+                                                "blood:effective_caps" => eff_caps = parse_cdx_caps_str(pv)
+                                                "blood:allow_ffi" => allow_ffi = pv == "true"
+                                                "blood:has_ffi" => has_ffi = pv == "true"
+                                                "blood:unaudited_crypto" => uses_crypto = pv == "true"
+                                                "blood:unaudited_tls" => uses_tls = pv == "true"
+                                                "blood:commit" => commit = pv
+                                                _ => {}
+                                            }
+                                            continue(pi + 1u64)
+                                        }
+                                        .None => break
+                                    }
+                                }
+                            }
+                            .None => {}
+                        }
+                        if ctype == "file" {
+                            binaries.push(BinInfo {
+                                path: cname
+                                format: "file"
+                                arch: ""
+                                sha256: hash
+                                size_bytes: 0u64
+                                imports: []
+                                exports: []
+                                risk_symbols: []
+                                rpaths: []
+                                interp: ""
+                                soname: ""
+                                min_glibc: ""
+                                isa_note: ""
+                                has_rwx: false
+                                is_pie: false
+                                has_nx: false
+                                has_aslr: false
+                                has_adhoc_sig: false
+                                is_signed: false
+                                wasm_import_count: 0u64
+                                wasm_max_pages: .None
+                                warnings: []
+                            })
+                        } else if cname.len() > 0u64 {
+                            if scope != "excluded" { total_caps = total_caps | eff_caps }
+                            nodes.push(EffectiveNode {
+                                name: cname
+                                kind: ctype
+                                version: cver
+                                purl: purl
+                                source_url: ""
+                                commit: commit
+                                hash: hash
+                                path: ""
+                                declared_caps_known: eff_caps != 0u16
+                                declared_caps: eff_caps
+                                effective_caps: eff_caps
+                                allow_ffi: allow_ffi
+                                has_ffi: has_ffi
+                                uses_unsafe: false
+                                test_only: scope == "excluded"
+                                unpinned: false
+                                uses_unaudited_crypto: uses_crypto
+                                uses_unaudited_tls: uses_tls
+                                deps: []
+                                grant_chain: ""
+                            })
+                        }
+                        continue(k + 1u64)
+                    }
+                    .None => break
+                }
+            }
+        }
+        .None => {}
+    }
+
+    .Ok(ScanReport {
+        root_name: root_name
+        root_version: root_ver
+        toolchain: ""
+        nodes: nodes
+        thorn_packages: []
+        thorn_sources: []
+        binaries: binaries
+        archives: []
+        unaudited_hits: []
+        observed_caps: 0u16
+        recommended_caps: total_caps
+        fn_count: 0u64
+        pub_fn_count: 0u64
+        extern_syms: []
+        tls_disabled_explicit: false
+        tls_openssl_explicit: false
+        findings: []
+        vex: []
+        total_effective_caps: total_caps
+        has_cycles: false
+        files_scanned: 0u64
+        bytes_scanned: 0u64
+        parse_warnings: []
+    })
+}

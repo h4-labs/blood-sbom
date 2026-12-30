@@ -1,19 +1,12 @@
-// Deterministic SARIF 2.1.0 JSON emitter compatible with GitHub Code Scanning (caps: []).
+// Deterministic SARIF 2.1.0 JSON emitter generated directly from core/rules.blood (caps: []).
 
-fn emit_rule(mut out: std.bytes.Bytes, id: str, name: str, desc: str, level: str, comma: bool) {
-    if comma { out.push_byte(44u8) }
-    out.push_byte(123u8)
-    push_kv_str(mut out, "id", id, false)
-    push_kv_str(mut out, "name", name, true)
-    push_kv_key(mut out, "shortDescription", true)
-    out.push_byte(123u8)
-    push_kv_str(mut out, "text", desc, false)
-    out.push_byte(125u8)
-    push_kv_key(mut out, "defaultConfiguration", true)
-    out.push_byte(123u8)
-    push_kv_str(mut out, "level", level, false)
-    out.push_byte(125u8)
-    out.push_byte(125u8)
+fn sarif_default_level(sev: str) -> str {
+    match sev {
+        "critical" => "error"
+        "high" => "error"
+        "medium" => "warning"
+        _ => "note"
+    }
 }
 
 pub fn emit_sarif(report: ScanReport, pretty: bool) -> str {
@@ -28,34 +21,31 @@ pub fn emit_sarif(report: ScanReport, pretty: bool) -> str {
     push_kv_key(mut out, "driver", false)
     out.push_byte(123u8)
     push_kv_str(mut out, "name", "blood-sbom", false)
-    push_kv_str(mut out, "version", "0.2.0", true)
+    push_kv_str(mut out, "version", "0.4.0", true)
     push_kv_str(mut out, "informationUri", "https://github.com/h4-labs/blood-sbom", true)
     push_kv_key(mut out, "rules", true)
     out.push_byte(91u8)
-    emit_rule(mut out, "BSBOM-CAP-001", "OmittedCapsCeiling", "Workspace package omits explicit caps: [...] ceiling", "warning", false)
-    emit_rule(mut out, "BSBOM-FFI-001", "NativeFfiDeclared", "Package declares native FFI outside Blood capability ceiling", "error", true)
-    emit_rule(mut out, "BSBOM-FFI-002", "AllowFfiGranted", "Dependency granted allow_ffi: true (trusted native execution)", "error", true)
-    emit_rule(mut out, "BSBOM-FFI-003", "AllowCallbacksGranted", "Dependency permitted native callback registration", "warning", true)
-    emit_rule(mut out, "BSBOM-FFI-004", "TransitiveAllowFfi", "Transitive Grant permits allow_ffi: true", "error", true)
-    emit_rule(mut out, "BSBOM-FFI-005", "SourceFfiBoundary", "Source declares extern service / @c_fn / @export boundary", "warning", true)
-    emit_rule(mut out, "BSBOM-FFI-006", "SymbolOnlyFfiAbi", "Package declares symbol-only FFI/export ABI (no native C sources/libs)", "note", true)
-    emit_rule(mut out, "BSBOM-PIN-001", "MutableGitBranch", "Git dependency tracks mutable branch instead of SHA or tag", "error", true)
-    emit_rule(mut out, "BSBOM-PIN-002", "UnpinnedLockCommit", "package.lock entry lacks 40/64-hex commit SHA", "error", true)
-    emit_rule(mut out, "BSBOM-HASH-001", "MissingLockHash", "package.lock entry missing content hash", "warning", true)
-    emit_rule(mut out, "BSBOM-UNSAFE-001", "StdUnsafeUsed", "Source references std.Unsafe", "error", true)
-    emit_rule(mut out, "BSBOM-TLS-001", "UnauditedTlsSource", "Source references unaudited pre-alpha Blood TLS", "error", true)
-    emit_rule(mut out, "BSBOM-TLS-002", "UnauditedTlsDep", "Non-test dependency pulls in unaudited Blood TLS", "error", true)
-    emit_rule(mut out, "BSBOM-CRYPTO-001", "UnauditedCryptoSource", "Source references unaudited pre-alpha Blood crypto", "warning", true)
-    emit_rule(mut out, "BSBOM-CRYPTO-002", "UnauditedCryptoDep", "Non-test dependency pulls in unaudited Blood crypto", "warning", true)
-    emit_rule(mut out, "BSBOM-THORN-001", "ThornUnpinnedRecipe", "thorn.lock package missing 40-hex revision", "warning", true)
-    emit_rule(mut out, "BSBOM-THORN-002", "ThornInvalidSha256", "thorn.lock source missing 64-hex SHA-256 digest", "error", true)
-    emit_rule(mut out, "BSBOM-BIN-001", "BinaryRwxSegment", "Binary has writable+executable (RWX) memory", "error", true)
-    emit_rule(mut out, "BSBOM-BIN-002", "BinaryUnsafeRpath", "Binary embeds potentially unsafe RPATH/RUNPATH", "warning", true)
-    emit_rule(mut out, "BSBOM-BIN-003", "BinaryMissingHardening", "Binary lacks PIE/ASLR or NX/DEP hardening flag", "warning", true)
-    emit_rule(mut out, "BSBOM-WASM-001", "WasmHostImports", "WebAssembly module declares host imports", "note", true)
-    emit_rule(mut out, "BSBOM-GRAPH-001", "DependencyCycle", "Dependency graph contains a cycle", "warning", true)
-    emit_rule(mut out, "BSBOM-ADV-001", "AffectedToolchain", "Pinned Blood toolchain matches published advisory", "error", true)
-    emit_rule(mut out, "BSBOM-ADV-002", "AffectedDependency", "Dependency version matches published advisory", "error", true)
+    let docs = all_rule_docs()
+    for i in 0..docs.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        let d = docs[i]
+        out.push_byte(123u8)
+        push_kv_str(mut out, "id", d.id, false)
+        push_kv_str(mut out, "name", d.title, true)
+        push_kv_key(mut out, "shortDescription", true)
+        out.push_byte(123u8)
+        push_kv_str(mut out, "text", d.title, false)
+        out.push_byte(125u8)
+        push_kv_key(mut out, "fullDescription", true)
+        out.push_byte(123u8)
+        push_kv_str(mut out, "text", "${d.rationale} Remediation: ${d.remediation}", false)
+        out.push_byte(125u8)
+        push_kv_key(mut out, "defaultConfiguration", true)
+        out.push_byte(123u8)
+        push_kv_str(mut out, "level", sarif_default_level(d.severity), false)
+        out.push_byte(125u8)
+        out.push_byte(125u8)
+    }
     out.push_byte(93u8)
     out.push_byte(125u8)
     out.push_byte(125u8)

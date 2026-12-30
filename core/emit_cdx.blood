@@ -55,7 +55,7 @@ pub fn emit_cyclonedx(report: ScanReport, pretty: bool) -> str {
     out.push_str("{\"components\":[{")
     push_kv_str(mut out, "type", "application", false)
     push_kv_str(mut out, "name", "blood-sbom", true)
-    push_kv_str(mut out, "version", "0.2.0", true)
+    push_kv_str(mut out, "version", "0.4.0", true)
     out.push_str("}]}")
 
     push_kv_key(mut out, "component", true)
@@ -68,6 +68,12 @@ pub fn emit_cyclonedx(report: ScanReport, pretty: bool) -> str {
     out.push_byte(91u8)
     push_prop(mut out, "blood:toolchain", if report.toolchain.len() > 0u64 { report.toolchain.clone() } else { "unpinned" }, false)
     push_prop(mut out, "blood:effective_caps", cap_summary(report.total_effective_caps), true)
+    push_prop(mut out, "blood:observed_caps", cap_summary(report.observed_caps), true)
+    push_prop(mut out, "blood:recommended_caps", cap_summary(report.recommended_caps), true)
+    push_prop(mut out, "blood:fn_count", "${report.fn_count}", true)
+    push_prop(mut out, "blood:pub_fn_count", "${report.pub_fn_count}", true)
+    let tls_be = if report.tls_disabled_explicit { "disabled" } else if report.tls_openssl_explicit { "openssl" } else { "default" }
+    push_prop(mut out, "blood:tls_backend", tls_be, true)
     push_prop(mut out, "blood:has_cycles", if report.has_cycles { "true" } else { "false" }, true)
     out.push_byte(93u8)
     out.push_byte(125u8)
@@ -167,6 +173,28 @@ pub fn emit_cyclonedx(report: ScanReport, pretty: bool) -> str {
         if bi.min_glibc.len() > 0u64 {
             push_prop(mut out, "binary:min_glibc", bi.min_glibc, true)
         }
+        if bi.risk_symbols.len() > 0u64 {
+            push_prop(mut out, "binary:risk_symbols", std.text.join(bi.risk_symbols, ","), true)
+        }
+        out.push_byte(93u8)
+        out.push_byte(125u8)
+    }
+    for ar in report.archives {
+        if !first_comp { out.push_byte(44u8) }
+        first_comp = false
+        let bref = "arch:${safe_id(ar.path)}"
+        out.push_byte(123u8)
+        push_kv_str(mut out, "type", "file", false)
+        push_kv_str(mut out, "bom-ref", bref, true)
+        push_kv_str(mut out, "name", ar.path, true)
+        push_kv_key(mut out, "properties", true)
+        out.push_byte(91u8)
+        push_prop(mut out, "archive:format", ar.format, false)
+        push_prop(mut out, "archive:entry_count", "${ar.entry_count}", true)
+        push_prop(mut out, "archive:total_uncompressed", "${ar.total_uncompressed}", true)
+        push_prop(mut out, "archive:ar_symbol_count", "${ar.ar_symbols.len()}", true)
+        push_prop(mut out, "archive:nested_binary_count", "${ar.nested_binaries.len()}", true)
+        push_prop(mut out, "archive:truncated", if ar.truncated { "true" } else { "false" }, true)
         out.push_byte(93u8)
         out.push_byte(125u8)
     }

@@ -21,6 +21,16 @@ fn should_skip_dir(name: str) -> bool {
     }
 }
 
+fn is_archive_ext(path: str) -> bool {
+    path.ends_with(".tar")
+        || path.ends_with(".tar.gz")
+        || path.ends_with(".tgz")
+        || path.ends_with(".tar.zst")
+        || path.ends_with(".tzst")
+        || path.ends_with(".zip")
+        || path.ends_with(".a")
+}
+
 fn is_binary_ext(path: str) -> bool {
     path.ends_with(".wasm")
         || path.ends_with(".so")
@@ -36,6 +46,7 @@ fn is_interesting_file(name: str) -> bool {
         || name == "thorn.lock"
         || name.ends_with(".blood")
         || is_binary_ext(name)
+        || is_archive_ext(name)
 }
 
 fn join_rel(prefix: str, name: str) -> str {
@@ -97,7 +108,7 @@ pub fn walk_repo(root: str) -> (Vec<(str, str, u64)>, Vec<str>) needs { std.sys.
                 .File => {
                     if !is_interesting_file(name) { continue }
                     let st = try { std.sys.Fs.stat(full)? } catch { std.sys.IoError { .. } => continue }
-                    let cap = if is_binary_ext(name) { MAX_BIN_BYTES } else { MAX_FILE_BYTES }
+                    let cap = if is_binary_ext(name) || is_archive_ext(name) { MAX_BIN_BYTES } else { MAX_FILE_BYTES }
                     if st.len > cap {
                         warnings.push("skipped oversized file (${st.len} B): $rel")
                         continue

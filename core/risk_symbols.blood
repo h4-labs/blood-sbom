@@ -1,0 +1,88 @@
+// Native binary symbol capability classifier (caps: []).
+// Tags imported/referenced symbols from ELF64, Mach-O 64, PE32/PE32+, and Unix `ar`
+// archives into risk classes to expose native C capabilities outside Blood's `caps`.
+
+@derive(Eq, Show)
+pub struct RiskSymbol {
+    pub symbol: str
+    pub category: str
+    pub severity: Severity
+    pub rationale: str
+}
+
+/// Strips leading underscore (Mach-O C ABI) and ELF `@GLIBC_...` version suffix.
+pub fn normalize_symbol(raw: str) -> str {
+    let s0 = match (try raw.find("@")) {
+        .Ok(idx) => raw[0..idx].clone()
+        .Err(_) => raw.clone()
+    }
+    if s0.starts_with("_") && s0.len() > 1u64 {
+        s0[1..s0.len()].clone()
+    } else {
+        s0
+    }
+}
+
+/// Classifies a single normalized native symbol (returns .None for routine libc symbols).
+pub fn classify_symbol(raw: str) -> Option<RiskSymbol> {
+    let sym = normalize_symbol(raw)
+    match sym {
+        // Process spawning / shell execution
+        "execve" => .Some(RiskSymbol { symbol: raw.clone(), category: "process_exec", severity: .High, rationale: "replaces current process image" })
+        "execl" => .Some(RiskSymbol { symbol: raw.clone(), category: "process_exec", severity: .High, rationale: "spawns executable" })
+        "execvp" => .Some(RiskSymbol { symbol: raw.clone(), category: "process_exec", severity: .High, rationale: "spawns executable via PATH" })
+        "posix_spawn" => .Some(RiskSymbol { symbol: raw.clone(), category: "process_exec", severity: .High, rationale: "spawns child process" })
+        "system" => .Some(RiskSymbol { symbol: raw.clone(), category: "process_exec", severity: .High, rationale: "executes shell command" })
+        "popen" => .Some(RiskSymbol { symbol: raw.clone(), category: "process_exec", severity: .High, rationale: "opens piped shell command" })
+        "WinExec" => .Some(RiskSymbol { symbol: raw.clone(), category: "process_exec", severity: .High, rationale: "executes Windows command" })
+        "ShellExecuteA" => .Some(RiskSymbol { symbol: raw.clone(), category: "process_exec", severity: .High, rationale: "launches Windows shell target" })
+        "ShellExecuteW" => .Some(RiskSymbol { symbol: raw.clone(), category: "process_exec", severity: .High, rationale: "launches Windows shell target" })
+        "CreateProcessA" => .Some(RiskSymbol { symbol: raw.clone(), category: "process_exec", severity: .High, rationale: "spawns Windows process" })
+        "CreateProcessW" => .Some(RiskSymbol { symbol: raw.clone(), category: "process_exec", severity: .High, rationale: "spawns Windows process" })
+        // Dynamic code loading
+        "dlopen" => .Some(RiskSymbol { symbol: raw.clone(), category: "dynamic_load", severity: .Medium, rationale: "loads shared library at runtime" })
+        "dlsym" => .Some(RiskSymbol { symbol: raw.clone(), category: "dynamic_load", severity: .Medium, rationale: "resolves arbitrary runtime symbol" })
+        "LoadLibraryA" => .Some(RiskSymbol { symbol: raw.clone(), category: "dynamic_load", severity: .Medium, rationale: "loads Windows DLL at runtime" })
+        "LoadLibraryW" => .Some(RiskSymbol { symbol: raw.clone(), category: "dynamic_load", severity: .Medium, rationale: "loads Windows DLL at runtime" })
+        "GetProcAddress" => .Some(RiskSymbol { symbol: raw.clone(), category: "dynamic_load", severity: .Medium, rationale: "resolves Windows export dynamically" })
+        // Executable memory & injection primitives
+        "mprotect" => .Some(RiskSymbol { symbol: raw.clone(), category: "memory_exec", severity: .Medium, rationale: "changes memory page protections" })
+        "mmap" => .Some(RiskSymbol { symbol: raw.clone(), category: "memory_exec", severity: .Info, rationale: "maps memory pages (verify no PROT_EXEC|PROT_WRITE)" })
+        "VirtualAlloc" => .Some(RiskSymbol { symbol: raw.clone(), category: "memory_exec", severity: .Medium, rationale: "allocates virtual memory region" })
+        "VirtualProtect" => .Some(RiskSymbol { symbol: raw.clone(), category: "memory_exec", severity: .Medium, rationale: "changes Windows memory protection" })
+        "VirtualAllocEx" => .Some(RiskSymbol { symbol: raw.clone(), category: "memory_exec", severity: .High, rationale: "allocates memory in another process" })
+        "WriteProcessMemory" => .Some(RiskSymbol { symbol: raw.clone(), category: "memory_exec", severity: .High, rationale: "writes into another process address space" })
+        "CreateRemoteThread" => .Some(RiskSymbol { symbol: raw.clone(), category: "memory_exec", severity: .Critical, rationale: "creates thread in remote process" })
+        "ptrace" => .Some(RiskSymbol { symbol: raw.clone(), category: "anti_debug", severity: .High, rationale: "attaches to or controls another process" })
+        // Raw networking
+        "socket" => .Some(RiskSymbol { symbol: raw.clone(), category: "network_raw", severity: .Medium, rationale: "creates network socket directly in native code" })
+        "connect" => .Some(RiskSymbol { symbol: raw.clone(), category: "network_raw", severity: .Medium, rationale: "initiates outbound connection in native code" })
+        "WSAStartup" => .Some(RiskSymbol { symbol: raw.clone(), category: "network_raw", severity: .Medium, rationale: "initializes Winsock networking" })
+        "URLDownloadToFileA" => .Some(RiskSymbol { symbol: raw.clone(), category: "network_raw", severity: .High, rationale: "downloads remote URL directly to disk" })
+        "URLDownloadToFileW" => .Some(RiskSymbol { symbol: raw.clone(), category: "network_raw", severity: .High, rationale: "downloads remote URL directly to disk" })
+        "curl_easy_perform" => .Some(RiskSymbol { symbol: raw.clone(), category: "network_raw", severity: .Medium, rationale: "performs HTTP/network transfer via libcurl" })
+        // Native cryptography / TLS
+        "SSL_CTX_new" => .Some(RiskSymbol { symbol: raw.clone(), category: "crypto_native", severity: .Info, rationale: "links OpenSSL TLS context" })
+        "EVP_DigestInit_ex" => .Some(RiskSymbol { symbol: raw.clone(), category: "crypto_native", severity: .Info, rationale: "links OpenSSL EVP digest" })
+        _ => .None
+    }
+}
+
+/// Classifies a list of symbols, deduplicating by normalized name.
+pub fn classify_symbols(syms: [str]) -> Vec<RiskSymbol> {
+    let out: Vec<RiskSymbol> = []
+    let seen: Vec<str> = []
+    for s in syms {
+        let norm = normalize_symbol(s)
+        let dup = for x in seen { if x == norm { break true } } else { false }
+        if dup { continue }
+        match classify_symbol(s) {
+            .Some(rs) => {
+                seen.push(norm)
+                out.push(rs)
+            }
+            .None => {}
+        }
+    }
+    out
+}

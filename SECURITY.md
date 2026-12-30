@@ -15,5 +15,6 @@ Please report security issues privately through GitHub Security Advisories for `
   - Parsers enforce explicit byte, file-count, directory-depth, nesting-depth, and output-size bounds.
   - Lookups over untrusted identifier keys use `std.SecureMap` (SipHash-1-3) rather than unseeded `std.Map`.
 - **Blood pre-alpha caveats:**
-  - Blood `0.0.26` is pre-alpha; its ownership checker has known gaps and `std.crypto.sha256` has not been independently audited. Integrity digests emitted by `blood-sbom` are for provenance and change detection, not cryptographic compliance certification.
+  - Blood `0.0.27` is pre-alpha; its ownership checker has known gaps and `std.crypto.sha256` has not been independently audited. Integrity digests emitted by `blood-sbom` are for provenance and change detection, not cryptographic compliance certification.
+  - Archive inspection enforces `MAX_DECOMP_RATIO=25`, `MAX_ARCHIVE_UNCOMPRESSED=64 MiB`, `MAX_ARCHIVE_ENTRY_BYTES=32 MiB`, `MAX_ARCHIVE_ENTRIES=2048`, and never extracts members to disk.
   - Capability ceilings constrain safe Blood code; they do not replace OS-level sandboxing (containers, Landlock, seccomp, Seatbelt) for hostile host environments.

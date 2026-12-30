@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -107,4 +108,41 @@ if (tsnap.thorn_packages.length !== 1 || tsnap.thorn_packages[0].name !== "ripgr
   throw new Error("thorn.lock scan failed");
 }
 console.log("PASS [wasm-node 3]: thorn.lock -> ripgrep@14.1.0");
+
+// 4. Scan Blood source AST + Blood 0.0.27 explicit tls.Disabled inside 0-import WASM
+const src = `
+extern service LibZ { fn z_exec() = "z_exec" }
+pub fn fetch() needs { std.sys.Fs, std.sys.Net } {
+  let _ = tls.Disabled
+  let _ = std.sys.Fs.read_text("a")
+}
+`;
+const astSnap = JSON.parse(callScan(enc.encode(src), "sample.blood", "json"));
+if (astSnap.fn_count !== 1 || astSnap.pub_fn_count !== 1 || !astSnap.tls_disabled_explicit || astSnap.extern_syms.length !== 1) {
+  throw new Error("AST scan inside WASM failed: " + JSON.stringify(astSnap));
+}
+console.log("PASS [wasm-node 4]: .blood AST -> fn=1, pub=1, extern_syms=1, tls_disabled=true");
+
+// 5. Scan real gzip-compressed archive (.tar.gz) inside 0-import WASM via Node zlib
+const tarBuf = new Uint8Array(1536);
+const fname = "../evil.txt";
+for (let i = 0; i < fname.length; i++) tarBuf[i] = fname.charCodeAt(i);
+const szStr = "00000000005";
+for (let i = 0; i < szStr.length; i++) tarBuf[124 + i] = szStr.charCodeAt(i);
+tarBuf[156] = 48; // '0'
+"ustar".split("").forEach((c, i) => { tarBuf[257 + i] = c.charCodeAt(0); });
+"hello".split("").forEach((c, i) => { tarBuf[512 + i] = c.charCodeAt(0); });
+const tgz = new Uint8Array(zlib.gzipSync(Buffer.from(tarBuf)));
+const archSnap = JSON.parse(callScan(tgz, "evil.tar.gz", "json"));
+if (!archSnap.archives || archSnap.archives.length !== 1 || archSnap.archives[0].format !== "tar.gz" || archSnap.archives[0].warnings.length === 0) {
+  throw new Error("tar.gz scan inside WASM failed: " + JSON.stringify(archSnap));
+}
+console.log(`PASS [wasm-node 5]: .tar.gz inside wasm32 -> entries=${archSnap.archives[0].entry_count}, warnings=${archSnap.archives[0].warnings.length}`);
+
+// 6. Verify SARIF 2.1.0 exposes all 31 rules from WASM
+const sarif = JSON.parse(callScan(enc.encode(sampleLock), "package.lock", "sarif"));
+if (sarif.runs[0].tool.driver.rules.length !== 31) {
+  throw new Error(`expected 31 SARIF rules in WASM, got ${sarif.runs[0].tool.driver.rules.length}`);
+}
+console.log("PASS [wasm-node 6]: SARIF 2.1.0 rules=31 inside wasm32");
 console.log("ALL WASM32 NODE RUNTIME TESTS PASSED");
