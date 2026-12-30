@@ -761,7 +761,7 @@ test "CycloneDX 1.6 ingest and cross-SBOM diff" {
     assert d.net_new_caps_count == 2u64
 }
 
-test "rules catalog contains 33 unique rules and matches SARIF" {
+test "rules catalog contains 34 unique rules and matches SARIF" {
     let docs = all_rule_docs()
     assert docs.len() == 34u64
     for i in 0..docs.len() {
