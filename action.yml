@@ -13,7 +13,7 @@ inputs:
   version:
     description: "blood-sbom release tag to download (SHA-256 verified)"
     required: false
-    default: "v0.6.0"
+    default: "v0.7.0"
   format:
     description: "Output format: cdx|spdx|vex|sarif|json|md|mermaid|dot"
     required: false
@@ -60,6 +60,14 @@ inputs:
     default: ""
   exclude:
     description: "Optional relative path prefix to skip (e.g. tests/fixtures)"
+    required: false
+    default: ""
+  tag:
+    description: "Optional rule tag filter (e.g. cwe-295, supply-chain)"
+    required: false
+    default: ""
+  min-severity:
+    description: "Optional minimum finding severity (info|low|medium|high|critical)"
     required: false
     default: ""
   today:
@@ -132,6 +140,8 @@ runs:
         POLICY: ${{ inputs.policy }}
         BASELINE: ${{ inputs.baseline }}
         EXCLUDE: ${{ inputs.exclude }}
+        TAG_FILTER: ${{ inputs.tag }}
+        MIN_SEV: ${{ inputs.min-severity }}
         TODAY: ${{ inputs.today }}
         WRITE_SUMMARY: ${{ inputs.write-step-summary }}
       run: |
@@ -141,6 +151,8 @@ runs:
         [ -n "$POLICY" ] && ARGS+=(--policy "$POLICY")
         [ -n "$BASELINE" ] && ARGS+=(--baseline "$BASELINE")
         [ -n "$EXCLUDE" ] && ARGS+=(--exclude "$EXCLUDE")
+        [ -n "$TAG_FILTER" ] && ARGS+=(--tag "$TAG_FILTER")
+        [ -n "$MIN_SEV" ] && ARGS+=(--min-severity "$MIN_SEV")
         [ -n "$TODAY" ] && ARGS+=(--today "$TODAY")
         [ -n "$FAIL_ON" ] && ARGS+=(--fail-on "$FAIL_ON")
         [ "$DENY_TLS" = "true" ] && ARGS+=(--deny-unaudited-tls)

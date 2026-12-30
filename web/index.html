@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self' blob:; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self';">
-<title>blood-sbom 0.6.0 — Offline Supply-Chain, CBOM, Reachability & Binary Workbench</title>
+<title>blood-sbom 0.7.0 — Offline Supply-Chain, CBOM, Reachability & Binary Workbench</title>
 <style>
   :root {
     --bg: #0b0f14; --panel: #121820; --panel2: #18202b; --border: #2a3441;
@@ -71,7 +71,7 @@
 <body>
 <header>
   <h1>blood-sbom</h1>
-  <span class="ver">v0.6.0 · Blood 0.0.27</span>
+  <span class="ver">v0.7.0 · Blood 0.0.27</span>
   <span class="badge" id="wasm-badge">loading wasm…</span>
   <span class="badge info">0 host imports · 100% offline</span>
   <span class="spacer"></span>
@@ -158,15 +158,16 @@
 
   <section id="tab-findings" class="hidden">
     <div class="card">
-      <div class="controls" style="margin-bottom:12px">
+      <div class="controls" style="margin-bottom:8px">
         <button class="pill active" data-sev="all">All</button>
         <button class="pill" data-sev="critical">Critical</button>
         <button class="pill" data-sev="high">High</button>
         <button class="pill" data-sev="medium">Medium</button>
         <button class="pill" data-sev="low">Low</button>
         <button class="pill" data-sev="info">Info</button>
-        <input type="text" id="finding-search" placeholder="Filter rule, component, path…" style="flex:1;min-width:180px">
+        <input type="text" id="finding-search" placeholder="Filter rule, tag, component, path…" style="flex:1;min-width:180px">
       </div>
+      <div class="controls" id="finding-tags" style="margin-bottom:12px"></div>
       <div class="scroll-x">
         <table>
           <thead><tr><th>Severity</th><th>Rule</th><th>Component</th><th>Location</th><th>Message</th></tr></thead>
@@ -257,6 +258,8 @@
   let lastText = "";
   let currentReport = null;
   let activeSev = "all";
+  let activeTag = "";
+  let ruleTagsMap = {};
   let diffBase = null;
   let diffHead = null;
   let gState = { tx: 0, ty: 0, scale: 1 };
@@ -299,6 +302,14 @@
       wasm = inst.exports;
       if (typeof wasm.__wasm_call_ctors === "function") wasm.__wasm_call_ctors();
       $("wasm-badge").textContent = "ready (" + (raw.byteLength / 1024).toFixed(1) + " KiB wasm)";
+      try {
+        const sar = JSON.parse(wasmScan(new Uint8Array(0), "rules.blood", "sarif"));
+        const mp = {};
+        for (const rdef of ((sar.runs && sar.runs[0] && sar.runs[0].tool && sar.runs[0].tool.driver && sar.runs[0].tool.driver.rules) || [])) {
+          mp[rdef.id] = (rdef.properties && rdef.properties.tags) || [];
+        }
+        ruleTagsMap = mp;
+      } catch {}
     } catch (err) {
       $("wasm-badge").textContent = "wasm unavailable (JSON mode)";
       $("wasm-badge").classList.add("warn");
@@ -638,13 +649,32 @@
   }
 
   function renderFindings(r) {
+    const tagBox = $("finding-tags");
+    clear(tagBox);
+    const seenTags = new Set();
+    for (const f of r.findings || []) {
+      for (const t of ruleTagsMap[f.rule_id] || []) seenTags.add(t);
+    }
+    const sortedTags = [...seenTags].sort();
+    if (sortedTags.length) {
+      const allBtn = el("button", `pill${activeTag === "" ? " active" : ""}`, "All tags");
+      allBtn.onclick = () => { activeTag = ""; renderFindings(r); };
+      tagBox.appendChild(allBtn);
+      for (const t of sortedTags) {
+        const b = el("button", `pill${activeTag === t ? " active" : ""}`, t);
+        b.onclick = () => { activeTag = t; renderFindings(r); };
+        tagBox.appendChild(b);
+      }
+    }
     const body = $("findings-body");
     clear(body);
     const q = ($("finding-search").value || "").toLowerCase();
     const list = (r.findings || []).filter((f) => {
       if (activeSev !== "all" && f.severity !== activeSev) return false;
+      const ft = ruleTagsMap[f.rule_id] || [];
+      if (activeTag && !ft.includes(activeTag)) return false;
       if (!q) return true;
-      return `${f.rule_id} ${f.component} ${f.file} ${f.message}`.toLowerCase().includes(q);
+      return `${f.rule_id} ${ft.join(" ")} ${f.component} ${f.file} ${f.message}`.toLowerCase().includes(q);
     });
     if (!list.length) {
       const tr = el("tr"); const td = el("td", "empty", "No matching findings."); td.colSpan = 5; tr.appendChild(td); body.appendChild(tr); return;

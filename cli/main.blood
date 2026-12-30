@@ -305,7 +305,7 @@ pub fn scan_target(
 
 fn print_usage() needs { std.sys.Stdio } {
     let msg = """
-blood-sbom 0.6.0 - Supply-chain SBOM, CBOM, OpenVEX, call-graph reachability, AST, archive & binary auditor
+blood-sbom 0.7.0 - Supply-chain SBOM, CBOM, OpenVEX, call-graph reachability, AST, archive & binary auditor
 
 Usage:
   blood-sbom scan [PATH] [options]        Scan a repo, file, binary, or archive (default PATH=.)
@@ -318,8 +318,9 @@ Usage:
   blood-sbom diff <BASE.json> <HEAD.json> Diff snapshots, CycloneDX 1.5–1.7, OR SPDX 3.0.1 JSON-LD
   blood-sbom gate [PATH] [policy flags]   Exit non-zero if policy gate, --policy, or --baseline fails
   blood-sbom rules [--format json]        List all 33 BSBOM-* security and provenance rules
+  blood-sbom tags [--format json]         List all rule CWE/domain tags and rule counts
   blood-sbom explain <RULE_ID>            Show rationale and remediation for a rule ID
-  blood-sbom mcp                          Run read-only JSON-RPC 2.0 MCP server on stdio (8 tools)
+  blood-sbom mcp                          Run read-only JSON-RPC 2.0 MCP server on stdio (9 tools)
   blood-sbom version                      Print version
 
 Options:
@@ -329,6 +330,8 @@ Options:
   --policy FILE             Declarative JSON OrgPolicy file for gate/scan/bin/archive
   --baseline FILE           SARIF 2.1.0 baseline file (suppresses previously seen partialFingerprints)
   --exclude PREFIX          Skip relative paths matching PREFIX (repeatable, e.g. --exclude tests/fixtures)
+  --tag TAG                 Keep only findings whose rule carries TAG (case-insensitive substring)
+  --min-severity SEV        Keep only findings at or above SEV (info|low|medium|high|critical)
   --today YYYY-MM-DD        Reference date for policy allow_exceptions expiry (default: fail-closed)
   --pretty                  Pretty-print JSON output
   --no-source-scan          Skip scanning .blood source files (manifests/lockfiles/binaries only)
@@ -366,6 +369,21 @@ fn check_org_policy_file(rep: ScanReport, policy_path: str, today: str) -> Resul
     }
 }
 
+fn filter_findings(rep: ScanReport, tag_filter: str, min_sev: Option<Severity>) -> ScanReport {
+    let tf = std.text.ascii_lower_str(tag_filter.trim().clone())
+    let ms: u8 = match min_sev { .Some(sv) => severity_rank(sv), .None => 0u8 }
+    if tf.len() == 0u64 && ms == 0u8 { return rep.clone() }
+    let kept: Vec<Finding> = []
+    for f in rep.findings {
+        if severity_rank(f.severity) < ms { continue }
+        if tf.len() > 0u64 && !rule_matches_tag(f.rule_id, tf) { continue }
+        kept.push(f.clone())
+    }
+    let out = rep.clone()
+    out.findings = kept
+    out
+}
+
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let args = std.os.args()
     if args.len() == 0u64 {
@@ -396,6 +414,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let policy_path = ""
     let baseline_path = ""
     let excludes: Vec<str> = []
+    let tag_filter = ""
+    let min_sev: Option<Severity> = .None
     let today_date = "9999-12-31"
     let pretty = false
     let scan_sources = true
@@ -444,6 +464,19 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             "--exclude" => {
                 if i + 1u64 >= args.len() { std.sys.Stdio.eprintln("blood-sbom: --exclude requires a path prefix"); return 2u8 }
                 excludes.push(args[i + 1u64].clone())
+                i += 2u64
+            }
+            "--tag" => {
+                if i + 1u64 >= args.len() { std.sys.Stdio.eprintln("blood-sbom: --tag requires a tag value"); return 2u8 }
+                tag_filter = args[i + 1u64].clone()
+                i += 2u64
+            }
+            "--min-severity" => {
+                if i + 1u64 >= args.len() { std.sys.Stdio.eprintln("blood-sbom: --min-severity requires a severity"); return 2u8 }
+                match parse_severity(args[i + 1u64].clone()) {
+                    .Some(sv) => min_sev = .Some(sv)
+                    .None => { std.sys.Stdio.eprintln("blood-sbom: invalid severity '${args[i + 1u64]}'"); return 2u8 }
+                }
                 i += 2u64
             }
             "--today" => {
@@ -517,6 +550,12 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         return if write_output(rendered, out_path) { 0u8 } else { 1u8 }
     }
 
+    if cmd == "tags" {
+        let as_json = fmt == "json"
+        let rendered = if as_json { maybe_pretty(emit_tags_summary(true), pretty) } else { emit_tags_summary(false) }
+        return if write_output(rendered, out_path) { 0u8 } else { 1u8 }
+    }
+
     if cmd == "explain" {
         if positionals.len() == 0u64 {
             std.sys.Stdio.eprintln("blood-sbom: explain requires <RULE_ID>")
@@ -528,7 +567,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
                 let rendered = if fmt == "json" {
                     maybe_pretty(format_rule_doc_json(d), pretty)
                 } else {
-                    "${d.id} [${d.severity}] ${d.title}\n\nRationale: ${d.rationale}\nRemediation: ${d.remediation}\n"
+                    let tline = std.text.join(d.tags, ", ")
+                    "${d.id} [${d.severity}] ${d.title}\nTags: ${tline}\n\nRationale: ${d.rationale}\nRemediation: ${d.remediation}\n"
                 }
                 return if write_output(rendered, out_path) { 0u8 } else { 1u8 }
             }
@@ -591,10 +631,11 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             return 2u8
         }
         let target = positionals[0].clone()
-        let rep = match scan_target(target, adv_path, false, 0u64) {
+        let raw_rep = match scan_target(target, adv_path, false, 0u64) {
             .Ok(r) => r
             .Err(e) => { std.sys.Stdio.eprintln("blood-sbom: $e"); return 1u8 }
         }
+        let rep = filter_findings(raw_rep, tag_filter, min_sev)
         let rendered = match render_report(rep, fmt, pretty) {
             .Ok(s) => s
             .Err(e) => { std.sys.Stdio.eprintln("blood-sbom: $e"); return 2u8 }
@@ -626,10 +667,11 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             .Ok(r) => r
             .Err(e) => { std.sys.Stdio.eprintln("blood-sbom: $e"); return 1u8 }
         }
-        let (rep, suppressed) = match apply_baseline_file(raw_rep, baseline_path) {
+        let (base_rep, suppressed) = match apply_baseline_file(raw_rep, baseline_path) {
             .Ok(pair) => pair
             .Err(e) => { std.sys.Stdio.eprintln("blood-sbom: $e"); return 1u8 }
         }
+        let rep = filter_findings(base_rep, tag_filter, min_sev)
         if suppressed > 0u64 {
             std.sys.Stdio.eprintln("blood-sbom: suppressed $suppressed finding(s) matched by baseline")
         }

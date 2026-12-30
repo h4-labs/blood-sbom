@@ -21,7 +21,7 @@ pub fn emit_sarif(report: ScanReport, pretty: bool) -> str {
     push_kv_key(mut out, "driver", false)
     out.push_byte(123u8)
     push_kv_str(mut out, "name", "blood-sbom", false)
-    push_kv_str(mut out, "version", "0.6.0", true)
+    push_kv_str(mut out, "version", VERSION, true)
     push_kv_str(mut out, "informationUri", "https://github.com/h4-labs/blood-sbom", true)
     push_kv_key(mut out, "rules", true)
     out.push_byte(91u8)
@@ -44,6 +44,13 @@ pub fn emit_sarif(report: ScanReport, pretty: bool) -> str {
         out.push_byte(123u8)
         push_kv_str(mut out, "level", sarif_default_level(d.severity), false)
         out.push_byte(125u8)
+        push_kv_key(mut out, "properties", true)
+        out.push_str("{\"tags\":[")
+        for ti in 0u64..d.tags.len() {
+            if ti > 0u64 { out.push_byte(44u8) }
+            push_json_str(mut out, d.tags[ti])
+        }
+        out.push_str("]}")
         out.push_byte(125u8)
     }
     out.push_byte(93u8)
@@ -75,6 +82,14 @@ pub fn emit_sarif(report: ScanReport, pretty: bool) -> str {
         out.push_byte(123u8)
         push_kv_str(mut out, "blood-sbom/v1", fp, false)
         out.push_byte(125u8)
+        let rtags = rule_tags(f.rule_id)
+        push_kv_key(mut out, "properties", true)
+        out.push_str("{\"tags\":[")
+        for ti in 0u64..rtags.len() {
+            if ti > 0u64 { out.push_byte(44u8) }
+            push_json_str(mut out, rtags[ti])
+        }
+        out.push_str("]}")
         out.push_byte(125u8)
     }
     out.push_byte(93u8)

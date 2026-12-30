@@ -1016,3 +1016,27 @@ test "CycloneDX 1.6 CBOM includes native OpenSSL binary symbols" {
     assert cdx.contains("OpenSSL TLS (SSL_CTX_new)")
     assert cdx.contains("native_openssl")
 }
+
+test "rule tags, CWE taxonomy, and SARIF properties.tags" {
+    let docs = all_rule_docs()
+    assert docs.len() == 33u64
+    for d in docs {
+        assert d.tags.len() >= 2u64
+    }
+    assert rule_matches_tag("BSBOM-TLS-001", "cwe-295")
+    assert rule_matches_tag("BSBOM-ARCH-001", "CWE-22")
+    assert !rule_matches_tag("BSBOM-WASM-001", "cwe-295")
+    let tj = emit_tags_summary(true)
+    assert tj.contains("\"supply-chain\"")
+    assert tj.contains("\"cwe-250\"")
+
+    let b = empty_bundle("tagtest")
+    let r = analyze_bundle(b)
+    r.findings.push(Finding {
+        rule_id: "BSBOM-TLS-001", severity: .High, message: "tls hit",
+        component: "app", file: "main.blood", line: 3u64, evidence: "tls",
+    })
+    let sarif = emit_sarif(r, false)
+    assert sarif.contains("\"properties\":{\"tags\":[")
+    assert sarif.contains("\"cwe-295\"")
+}

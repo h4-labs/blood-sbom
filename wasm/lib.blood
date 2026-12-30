@@ -14,7 +14,11 @@ pub fn bsbom_scan(input: [u8], filename: [u8], fmt: [u8], mut out_buf: [u8]) -> 
     } else {
         std.text.from_utf8_lossy(fmt)
     }
-    let result = scan_single_bytes(input, fname, fmt_s)
+    let result = if fmt_s == "tags" {
+        emit_tags_summary(true)
+    } else {
+        scan_single_bytes(input, fname, fmt_s)
+    }
     let rbytes = std.bytes.of_str(result)
     let n = rbytes.len()
     if n > out_buf.len() {

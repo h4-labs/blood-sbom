@@ -60,7 +60,7 @@ def main():
             # 1. initialize
             r1 = send_recv(proc, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
             assert r1["result"]["serverInfo"]["name"] == "blood-sbom", r1
-            assert r1["result"]["serverInfo"]["version"] == "0.6.0", r1
+            assert r1["result"]["serverInfo"]["version"] == "0.7.0", r1
 
             # 2. notification produces no response
             proc.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
@@ -70,13 +70,13 @@ def main():
             r2 = send_recv(proc, {"jsonrpc": "2.0", "id": 2, "method": "ping"})
             assert r2["result"] == {}, r2
 
-            # 4. tools/list (8 tools)
+            # 4. tools/list (9 tools)
             r3 = send_recv(proc, {"jsonrpc": "2.0", "id": 3, "method": "tools/list"})
             names = [t["name"] for t in r3["result"]["tools"]]
             expected = {
                 "sbom_scan", "sbom_inspect_binary", "sbom_least_privilege",
                 "sbom_check_advisories", "sbom_diff", "sbom_explain_rule",
-                "sbom_reachability", "sbom_fix_caps",
+                "sbom_reachability", "sbom_fix_caps", "sbom_tags",
             }
             assert set(names) == expected, f"got {names}"
 
@@ -88,6 +88,16 @@ def main():
             assert r4["id"] == "r4" and not r4["result"]["isError"], r4
             doc = json.loads(r4["result"]["content"][0]["text"])
             assert doc["severity"] == "critical", doc
+            assert "cwe-354" in doc["tags"], doc
+
+            # 5b. sbom_tags
+            r4t = send_recv(proc, {
+                "jsonrpc": "2.0", "id": 43, "method": "tools/call",
+                "params": {"name": "sbom_tags", "arguments": {}},
+            })
+            assert not r4t["result"]["isError"], r4t
+            tags_doc = json.loads(r4t["result"]["content"][0]["text"])
+            assert len(tags_doc["tags"]) >= 10, tags_doc
 
             # 6. sbom_explain_rule all (31 rules)
             r4b = send_recv(proc, {
@@ -171,7 +181,7 @@ def main():
             proc.stdin.close()
             rc = proc.wait(timeout=10)
             assert rc == 0, f"mcp server exited {rc}, stderr={proc.stderr.read()}"
-            print("MCP STDIO OK: 14/14 checks passed (8 tools, 33 rules, exclude, reachability, fix-caps, CDX/SPDX diff, errors)")
+            print("MCP STDIO OK: 15/15 checks passed (9 tools, 33 rules, tags, exclude, reachability, fix-caps, CDX/SPDX diff, errors)")
         finally:
             if proc.poll() is None:
                 proc.kill()

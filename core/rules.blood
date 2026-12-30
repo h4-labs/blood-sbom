@@ -1,10 +1,11 @@
-// Rule catalog and remediation knowledge base for every BSBOM-* rule (caps: []).
+// Rule catalog, CWE/domain tags, and remediation knowledge base for every BSBOM-* rule (caps: []).
 
 @derive(Eq, Show)
 pub struct RuleDoc {
     pub id: str
     pub title: str
     pub severity: str
+    pub tags: Vec<str>
     pub rationale: str
     pub remediation: str
 }
@@ -12,102 +13,135 @@ pub struct RuleDoc {
 pub fn all_rule_docs() -> Vec<RuleDoc> {
     [
         RuleDoc { id: "BSBOM-CAP-001", title: "Omitted capability ceiling", severity: "medium",
+            tags: ["capabilities", "least-privilege", "cwe-250"],
             rationale: "Without explicit `caps: [...]`, a workspace package defaults to all 10 host capabilities.",
             remediation: "Declare explicit `caps: [...]` and `test_caps: [...]` in package.blood (use `caps: []` for pure libraries)." },
         RuleDoc { id: "BSBOM-CAP-002", title: "Over-privileged manifest capabilities", severity: "low",
+            tags: ["capabilities", "least-privilege", "cwe-250"],
             rationale: "Manifest declares host capabilities that were never observed in non-test package source.",
             remediation: "Narrow `caps` to the minimum required set reported in the finding (verify transitive deps)." },
         RuleDoc { id: "BSBOM-FFI-001", title: "Native FFI C linkage declared", severity: "high",
+            tags: ["ffi", "native", "supply-chain"],
             rationale: "Native C sources or libraries linked via `Ffi` execute outside Blood's capability ceiling.",
             remediation: "Audit linked native code, pin `Ffi.archives` hashes, and isolate untrusted inputs at OS boundaries." },
         RuleDoc { id: "BSBOM-FFI-002", title: "Dependency granted allow_ffi: true", severity: "high",
+            tags: ["ffi", "capabilities", "cwe-250"],
             rationale: "`allow_ffi: true` grants full process privileges to the dependency's native code.",
             remediation: "Verify necessity of native dependency, inspect its binary/archive imports, and pin exact commit SHA." },
         RuleDoc { id: "BSBOM-FFI-003", title: "Native callback registration allowed", severity: "medium",
+            tags: ["ffi", "callbacks", "capabilities"],
             rationale: "`allow_callbacks` permits native code to invoke registered Blood functions.",
             remediation: "Keep allowed callback lists minimal and avoid exposing capability-bearing callbacks." },
         RuleDoc { id: "BSBOM-FFI-004", title: "Transitive Grant allows FFI", severity: "high",
+            tags: ["ffi", "transitive", "capabilities"],
             rationale: "A workspace `Grant` permits a transitive dependency to run native code.",
             remediation: "Review the `via` chain and confirm each intermediate dependency is pinned." },
         RuleDoc { id: "BSBOM-FFI-005", title: "Source FFI boundary", severity: "medium",
+            tags: ["ffi", "native", "cwe-119"],
             rationale: "Source declares `extern service`, `@c_fn`, or `@export` boundary.",
             remediation: "Validate all pointer/slice lengths and NULL checks at the boundary." },
         RuleDoc { id: "BSBOM-FFI-006", title: "Symbol-only FFI/export ABI", severity: "info",
+            tags: ["ffi", "wasm", "abi"],
             rationale: "Manifest lists ABI symbols without native C sources or libraries (e.g., WASM export).",
             remediation: "Verify zero host imports for WebAssembly outputs with `blood-sbom gate --deny-wasm-imports`." },
         RuleDoc { id: "BSBOM-PIN-001", title: "Mutable Git branch pin", severity: "high",
+            tags: ["supply-chain", "pinning", "slsa", "cwe-494"],
             rationale: "Branch refs can move silently between builds without review.",
             remediation: "Pin a 40/64-hex commit SHA via `rev` (or immutable release tag) and lock in package.lock." },
         RuleDoc { id: "BSBOM-PIN-002", title: "Unpinned package.lock commit", severity: "high",
+            tags: ["supply-chain", "pinning", "lockfile", "cwe-494"],
             rationale: "Locked dependency lacks a 40/64-hex immutable commit SHA.",
             remediation: "Re-run `blood pkg lock` and verify commit SHAs are present." },
         RuleDoc { id: "BSBOM-HASH-001", title: "Missing package.lock digest", severity: "medium",
+            tags: ["supply-chain", "integrity", "lockfile", "cwe-354"],
             rationale: "No BLAKE3/SHA-256 content hash recorded for integrity verification.",
             remediation: "Re-run `blood pkg lock` to populate content digests." },
         RuleDoc { id: "BSBOM-UNSAFE-001", title: "std.Unsafe used in source", severity: "high",
+            tags: ["memory-safety", "unsafe", "cwe-119"],
             rationale: "`std.Unsafe` bypasses Blood's compile-time memory safety checks.",
             remediation: "Replace raw pointer ops with safe slices/views or isolate in a tiny audited module." },
         RuleDoc { id: "BSBOM-TLS-001", title: "Unaudited Blood TLS in source", severity: "high",
+            tags: ["tls", "crypto", "cbom", "cwe-295"],
             rationale: "Blood's pure-Blood TLS stack is pre-alpha and unaudited.",
             remediation: "Terminate TLS via Caddy/nginx/HAProxy/Cloudflare, select `tls.openssl`, or enforce `tls.Disabled`." },
         RuleDoc { id: "BSBOM-TLS-002", title: "Unaudited Blood TLS dependency", severity: "high",
+            tags: ["tls", "crypto", "cbom", "cwe-295"],
             rationale: "Non-test dependency pulls in `tls`, `tls.io`, or `http.tls`.",
             remediation: "Avoid production secrets over unaudited TLS; wire `tls.Disabled` or an audited TLS backend." },
         RuleDoc { id: "BSBOM-CRYPTO-001", title: "Unaudited Blood crypto in source", severity: "medium",
+            tags: ["crypto", "cbom", "cwe-327"],
             rationale: "`std.crypto` and `std.hash.Blake3` are pre-alpha and unaudited.",
             remediation: "Do not claim FIPS/audited compliance; use audited OpenSSL/system crypto for production secrets." },
         RuleDoc { id: "BSBOM-CRYPTO-002", title: "Unaudited Blood crypto dependency", severity: "medium",
+            tags: ["crypto", "cbom", "cwe-327"],
             rationale: "Non-test dependency pulls in `crypto`, `bls`, `jwt`, `kzg`, `merkle`, or `secp256k1`.",
             remediation: "Use audited native crypto providers (e.g., `crypto.openssl`) for production systems." },
         RuleDoc { id: "BSBOM-THORN-001", title: "Unpinned thorn.lock revision", severity: "medium",
+            tags: ["supply-chain", "pinning", "thorn", "slsa"],
             rationale: "Thorn recipe lacks a 40-hex commit revision.",
             remediation: "Re-run `thorn update` so every recipe pins an immutable commit." },
         RuleDoc { id: "BSBOM-THORN-002", title: "Invalid thorn.lock SHA-256", severity: "high",
+            tags: ["supply-chain", "integrity", "thorn", "cwe-354"],
             rationale: "Thorn source archive lacks a valid 64-hex SHA-256 digest.",
             remediation: "Pin upstream checksums in the recipe and re-lock." },
         RuleDoc { id: "BSBOM-BIN-001", title: "Binary RWX memory", severity: "high",
+            tags: ["binary", "hardening", "cwe-119"],
             rationale: "Writable+executable segments or executable stack widen exploitability.",
             remediation: "Rebuild without `-z execstack` and ensure W^X segment permissions." },
         RuleDoc { id: "BSBOM-BIN-002", title: "Unsafe RPATH/RUNPATH", severity: "medium",
+            tags: ["binary", "hardening", "cwe-426"],
             rationale: "Relative parent or `/tmp` library search paths allow binary hijacking.",
             remediation: "Link with absolute trusted paths or tightly scoped `$$ORIGIN`." },
         RuleDoc { id: "BSBOM-BIN-003", title: "Missing PIE/ASLR/NX hardening", severity: "medium",
+            tags: ["binary", "hardening", "cwe-693"],
             rationale: "Native executable disables PIE/ASLR or NX/DEP exploit mitigations.",
             remediation: "Compile with `-fPIE -pie` (ELF) or `/DYNAMICBASE /NXCOMPAT` (PE)." },
         RuleDoc { id: "BSBOM-SYM-001", title: "High-risk native imported symbol", severity: "high",
+            tags: ["binary", "native", "ffi", "cwe-78"],
             rationale: "Linked native binary imports process/injection/network/loader primitives outside Blood `caps`.",
             remediation: "Verify whether the native symbol is expected and constrain the binary with OS sandboxing." },
         RuleDoc { id: "BSBOM-ARCH-001", title: "Archive traversal or zip-bomb risk", severity: "high",
+            tags: ["archive", "path-traversal", "cwe-22", "cwe-409"],
             rationale: "Archive contains `..`/absolute paths, links, or suspicious compression ratio.",
             remediation: "Do not unpack untrusted archives without strict path and byte-ratio checks." },
         RuleDoc { id: "BSBOM-DRIFT-001", title: "Conflicting duplicate lock entry", severity: "critical",
+            tags: ["lockfile", "integrity", "supply-chain", "cwe-354"],
             rationale: "Two lock entries share a package name with differing URLs, commits, or hashes.",
             remediation: "Investigate dependency shadowing and regenerate `package.lock` cleanly." },
         RuleDoc { id: "BSBOM-DRIFT-002", title: "External dep missing from lockfile", severity: "medium",
+            tags: ["lockfile", "supply-chain", "slsa"],
             rationale: "Declared external dependency has no pinned entry in `package.lock`.",
             remediation: "Run `blood pkg lock` and commit the updated lockfile." },
         RuleDoc { id: "BSBOM-DRIFT-003", title: "Lockfile caps exceed manifest", severity: "high",
+            tags: ["lockfile", "capabilities", "least-privilege", "cwe-250"],
             rationale: "`package.lock` records broader capabilities than `package.blood` declares.",
             remediation: "Audit the dependency update and align `Dep.caps` or pin an earlier version." },
         RuleDoc { id: "BSBOM-DRIFT-004", title: "Malformed lockfile content digest", severity: "high",
+            tags: ["lockfile", "integrity", "cwe-354"],
             rationale: "Content hash is not valid 64-hex BLAKE3 or SHA-256.",
             remediation: "Regenerate `package.lock` via `blood pkg lock`." },
         RuleDoc { id: "BSBOM-WASM-001", title: "WebAssembly host imports present", severity: "info",
+            tags: ["wasm", "isolation", "sandboxing"],
             rationale: "WASM module imports host functions rather than running fully isolated.",
             remediation: "Review imported host functions; use `caps: []` and freestanding builds for zero-import isolation." },
         RuleDoc { id: "BSBOM-GRAPH-001", title: "Dependency cycle detected", severity: "medium",
+            tags: ["architecture", "graph", "supply-chain"],
             rationale: "Cyclic dependency edges complicate reasoning and capability auditing.",
             remediation: "Break the cycle by extracting shared pure types into a leaf package." },
         RuleDoc { id: "BSBOM-ADV-001", title: "Affected Blood toolchain version", severity: "high",
+            tags: ["advisory", "vex", "toolchain", "cwe-1104"],
             rationale: "Pinned Blood toolchain matches a published security advisory.",
             remediation: "Upgrade the `toolchain` pin to the fixed version reported in OpenVEX." },
         RuleDoc { id: "BSBOM-ADV-002", title: "Affected dependency version", severity: "high",
+            tags: ["advisory", "vex", "supply-chain", "cwe-1104"],
             rationale: "Locked dependency version falls inside a published OSV/advisory affected range.",
             remediation: "Upgrade the dependency to the fixed version or document VEX mitigation." },
         RuleDoc { id: "BSBOM-REACH-001", title: "Sensitive sink reachable from public entrypoint", severity: "high",
+            tags: ["reachability", "call-graph", "supply-chain"],
             rationale: "A public or exported function reaches std.Unsafe, unaudited TLS/crypto, extern C FFI, process execution, or raw networking through the call graph.",
             remediation: "Inspect the shortest witness chain, isolate the sink behind an explicit capability boundary, or remove dead reachable paths." },
         RuleDoc { id: "BSBOM-GRANT-001", title: "Root Grant omits source field", severity: "medium",
+            tags: ["capabilities", "manifest", "supply-chain", "cwe-250"],
             rationale: "Blood 0.0.27+ requires an explicit `source:` field on workspace root `Grant` entries to prevent ambiguous dependency authority.",
             remediation: "Add `source: .Blood` / `.Git { ... }` / `.Path { ... }` to the root `Grant` entry in `workspace.blood`." },
     ]
@@ -119,4 +153,59 @@ pub fn explain_rule(rule_id: str) -> Option<RuleDoc> {
         if r.id == target { return .Some(r.clone()) }
     }
     .None
+}
+
+pub fn rule_tags(rule_id: str) -> Vec<str> {
+    match explain_rule(rule_id) {
+        .Some(d) => d.tags.clone()
+        .None => []
+    }
+}
+
+pub fn rule_matches_tag(rule_id: str, tag_filter: str) -> bool {
+    let q = std.text.ascii_lower_str(tag_filter.trim())
+    if q.len() == 0u64 { return true }
+    match explain_rule(rule_id) {
+        .Some(d) => for tg in d.tags {
+            if std.text.ascii_lower_str(tg).contains(q) { break true }
+        } else { false }
+        .None => false
+    }
+}
+
+pub fn emit_tags_summary(as_json: bool) -> str {
+    let seed = std.bytes.of_str("blood-sbom-tags").view_of()
+    let key = std.crypto.SipKey.from_bytes([seed[0], seed[1], seed[2], seed[3], seed[4], seed[5], seed[6], seed[7], 0x5Au8, 0x3Cu8, 0x9Eu8, 0x17u8, 0xC2u8, 0xB2u8, 0xAEu8, 0x3Du8])
+    let counts: std.SecureMap<str, u64> = std.SecureMap.with_key(key)
+    let order: Vec<str> = []
+    for d in all_rule_docs() {
+        for tg in d.tags {
+            let k = std.text.ascii_lower_str(tg)
+            let cur_opt: Option<u64> = try { .Some(counts.get(k.clone())?) } catch { std.NotFound { .. } => .None }
+            match cur_opt {
+                .Some(c) => { let _ = counts.insert(k, c + 1u64) }
+                .None => { let _ = counts.insert(k.clone(), 1u64); order.push(k) }
+            }
+        }
+    }
+    let out = std.bytes.Bytes.new()
+    if as_json {
+        out.push_str("{\"tags\":[")
+        for i in 0u64..order.len() {
+            if i > 0u64 { out.push_byte(44u8) }
+            let k = order[i]
+            let c = try { counts.get(k.clone())? } catch { std.NotFound { .. } => 0u64 }
+            out.push_byte(123u8)
+            push_kv_str(mut out, "tag", k, false)
+            push_kv_u64(mut out, "rules", c, true)
+            out.push_byte(125u8)
+        }
+        out.push_str("]}")
+    } else {
+        for k in order {
+            let c = try { counts.get(k.clone())? } catch { std.NotFound { .. } => 0u64 }
+            out.push_str("${k}: ${c} rule(s)\n")
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
 }
