@@ -60,7 +60,7 @@ def main():
             # 1. initialize
             r1 = send_recv(proc, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
             assert r1["result"]["serverInfo"]["name"] == "blood-sbom", r1
-            assert r1["result"]["serverInfo"]["version"] == "0.7.0", r1
+            assert r1["result"]["serverInfo"]["version"] == "0.8.0", r1
 
             # 2. notification produces no response
             proc.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")

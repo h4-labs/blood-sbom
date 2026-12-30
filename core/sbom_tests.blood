@@ -1040,3 +1040,84 @@ test "rule tags, CWE taxonomy, and SARIF properties.tags" {
     assert sarif.contains("\"properties\":{\"tags\":[")
     assert sarif.contains("\"cwe-295\"")
 }
+
+fn push_tar_hdr(mut out: std.bytes.Bytes, name: str, size: u64, typeflag: u8) {
+    let hdr = std.bytes.Bytes.new()
+    for _ in 0u64..512u64 { hdr.push_byte(0u8) }
+    let nb = std.bytes.of_str(name)
+    let nlen = if nb.len() < 100u64 { nb.len() } else { 100u64 }
+    let hvec = hdr.into_vec()
+    for i in 0u64..nlen { hvec[i] = nb[i] }
+    let v = size
+    let digits: Vec<u8> = []
+    if v == 0u64 { digits.push(48u8) }
+    loop {
+        if v == 0u64 { break }
+        digits.push(48u8 + (v & 7u64).to_u8())
+        v = v >> 3u64
+    }
+    for i in 124u64..135u64 { hvec[i] = 48u8 }
+    let pos: u64 = 124u64 + 10u64
+    for d in digits {
+        if pos < 124u64 { break }
+        hvec[pos] = d
+        if pos == 0u64 { break }
+        pos -= 1u64
+    }
+    hvec[156] = typeflag
+    let ust = std.bytes.of_str("ustar")
+    for i in 0u64..5u64 { hvec[257u64 + i] = ust[i] }
+    out.push_bytes(hvec.view_of())
+}
+
+fn pax_rec(kv: str) -> str {
+    let base = kv.len() + 2u64
+    let d = "${base}".len()
+    let total = base + d
+    if "${total}".len() != d {
+        total = base + "${total}".len()
+    }
+    "$total $kv\n"
+}
+
+fn push_tar_body_padded(mut out: std.bytes.Bytes, payload: [u8]) {
+    out.push_bytes(payload)
+    let rem = payload.len() % 512u64
+    if rem != 0u64 {
+        for _ in 0u64..(512u64 - rem) { out.push_byte(0u8) }
+    }
+}
+
+test "TAR PAX hardening catches duplicate keys, global overrides, empty values, and masked traversal" {
+    let tar = std.bytes.Bytes.new()
+    // Global 'g' header carrying forbidden path + empty size
+    let g1 = pax_rec("path=evil.so")
+    let g2 = pax_rec("size=")
+    let g_pax = std.bytes.of_str("$g1$g2")
+    push_tar_hdr(mut tar, "pax_global", g_pax.len(), 103u8)
+    push_tar_body_padded(mut tar, g_pax.view_of())
+    // Per-file 'x' header repeating path key and hiding traversal behind benign USTAR safe.txt
+    let x1 = pax_rec("path=first.txt")
+    let x2 = pax_rec("path=../../evil.so")
+    let x3 = pax_rec("size=5")
+    let x_pax = std.bytes.of_str("$x1$x2$x3")
+    push_tar_hdr(mut tar, "pax_file", x_pax.len(), 120u8)
+    push_tar_body_padded(mut tar, x_pax.view_of())
+    // Benign USTAR entry claiming size=4 (disagrees with PAX size=5!)
+    let body = std.bytes.of_str("hello")
+    push_tar_hdr(mut tar, "safe.txt", 4u64, 48u8)
+    push_tar_body_padded(mut tar, body.view_of())
+    // End-of-archive zero blocks
+    for _ in 0u64..1024u64 { tar.push_byte(0u8) }
+
+    let ar = inspect_tar(tar.into_vec().view_of(), "minefield.tar", "tar")
+    assert ar.entry_count == 1u64
+    assert ar.entries[0].path == "../../evil.so"
+    assert ar.entries[0].is_traversal
+    let w_all = std.text.join(ar.warnings, "\n")
+    assert w_all.contains("global PAX header sets 'path'")
+    assert w_all.contains("empty 'size'")
+    assert w_all.contains("repeats key 'path'")
+    assert w_all.contains("disagrees with USTAR size")
+    assert w_all.contains("unsafe traversal")
+}

@@ -102,6 +102,90 @@ fn parse_dec(s: str) -> u64 {
     std.num.parse_u64(s.trim()) ?? 0u64
 }
 
+fn pax_sip_key() -> std.crypto.SipKey {
+    std.crypto.SipKey.from_bytes([0x54u8, 0x61u8, 0x72u8, 0x50u8, 0x61u8, 0x78u8, 0x47u8, 0x75u8, 0x61u8, 0x72u8, 0x64u8, 0x2Du8, 0x32u8, 0x30u8, 0x32u8, 0x37u8])
+}
+
+pub struct PaxMeta {
+    pub path: str
+    pub linkpath: str
+    pub has_size: bool
+    pub size: u64
+    pub bad_size: bool
+}
+
+fn parse_pax_records(data: [u8], is_global: bool, mut warnings: Vec<str>) -> PaxMeta {
+    let meta = PaxMeta { path: "", linkpath: "", has_size: false, size: 0u64, bad_size: false }
+    let limit = if data.len() > 65536u64 {
+        warnings.push("TAR PAX header exceeds 64 KiB cap; truncated inspection")
+        65536u64
+    } else {
+        data.len()
+    }
+    let seen: std.SecureMap<str, bool> = std.SecureMap.with_key(pax_sip_key())
+    let off: u64 = 0u64
+    let count: u64 = 0u64
+    loop {
+        if off >= limit || count >= 256u64 { break }
+        if data[off] == 0u8 { break }
+        let sp = off
+        loop {
+            if sp >= limit || data[sp] == 32u8 { break }
+            sp += 1u64
+        }
+        if sp == off || sp >= limit {
+            warnings.push("TAR malformed PAX record length prefix")
+            break
+        }
+        let len_s = std.text.from_utf8_lossy(data[off..sp])
+        let rec_len = std.num.parse_u64(len_s) ?? 0u64
+        if rec_len < (sp - off + 3u64) || rec_len > limit - off {
+            warnings.push("TAR malformed PAX record length ($rec_len)")
+            break
+        }
+        let rec_end = off + rec_len
+        let body_end = if data[rec_end - 1u64] == 10u8 { rec_end - 1u64 } else { rec_end }
+        let body_start = sp + 1u64
+        let eq = body_start
+        loop {
+            if eq >= body_end || data[eq] == 61u8 { break }
+            eq += 1u64
+        }
+        if eq > body_start && eq < body_end {
+            let k = std.text.from_utf8_lossy(data[body_start..eq])
+            let v = std.text.from_utf8_lossy(data[(eq + 1u64)..body_end])
+            let dup = try { seen.get(k.clone())? } catch { std.NotFound { .. } => false }
+            if dup {
+                warnings.push("TAR PAX header repeats key '$k' (parser-confusion risk)")
+            } else {
+                let _ = seen.insert(k.clone(), true)
+            }
+            if is_global && (k == "size" || k == "path" || k == "linkpath") {
+                warnings.push("TAR global PAX header sets '$k' (ignored by some extractors)")
+            }
+            if (k == "size" || k == "path" || k == "linkpath") && v.len() == 0u64 {
+                warnings.push("TAR PAX header has empty '$k' value (ustar fallback ambiguity)")
+            } else if k == "path" && !is_global {
+                meta.path = v
+            } else if k == "linkpath" && !is_global {
+                meta.linkpath = v
+                if is_unsafe_member_path(meta.linkpath) {
+                    warnings.push("TAR PAX linkpath has unsafe traversal/absolute target: ${meta.linkpath}")
+                }
+            } else if k == "size" && !is_global {
+                let sz_opt: Option<u64> = try { .Some(std.num.parse_u64(v)?) } catch { std.Malformed { .. } => .None, std.Overflow { .. } => .None }
+                match sz_opt {
+                    .Some(n) => { meta.has_size = true; meta.size = n }
+                    .None => { meta.bad_size = true; warnings.push("TAR PAX header has non-numeric size: '$v'") }
+                }
+            }
+        }
+        off = rec_end
+        count += 1u64
+    }
+    meta
+}
+
 fn looks_like_binary(name: str, data: [u8]) -> bool {
     if name.ends_with(".so") || name.ends_with(".dll") || name.ends_with(".dylib")
         || name.ends_with(".wasm") || name.ends_with(".exe") {
@@ -122,6 +206,9 @@ pub fn inspect_tar(bytes: [u8], path: str, format_label: str) -> ArchiveReport {
     let total: u64 = 0u64
     let truncated = false
     let long_name = ""
+    let pax_path = ""
+    let pax_has_size = false
+    let pax_size: u64 = 0u64
 
     loop (off: u64 = 0u64) {
         if off + 512u64 > bytes.len() { break }
@@ -139,8 +226,17 @@ pub fn inspect_tar(bytes: [u8], path: str, format_label: str) -> ArchiveReport {
         let raw_name = rd_ascii_trim(bytes, off, 100u64)
         let prefix = rd_ascii_trim(bytes, off + 345u64, 155u64)
         let sz_str = rd_ascii_trim(bytes, off + 124u64, 12u64)
-        let size = parse_octal(sz_str)
+        let ustar_size = parse_octal(sz_str)
         let typeflag = bytes[off + 156u64]
+        let size = ustar_size
+        if typeflag != 120u8 && typeflag != 103u8 && pax_has_size {
+            if pax_size != ustar_size {
+                warnings.push("TAR PAX size ($pax_size) disagrees with USTAR size ($ustar_size) for $raw_name")
+            }
+            size = pax_size
+            pax_has_size = false
+            pax_size = 0u64
+        }
         let data_off = off + 512u64
         let padded = (size + 511u64) & 0xfffffffffffffe00u64
         if data_off > bytes.len() || padded > bytes.len() - data_off {
@@ -151,7 +247,25 @@ pub fn inspect_tar(bytes: [u8], path: str, format_label: str) -> ArchiveReport {
                 break
             }
         }
-        let full_name = if long_name.len() > 0u64 {
+        if typeflag == 76u8 && size <= 4096u64 { // GNU LongName 'L'
+            long_name = rd_ascii_trim(bytes, data_off, size)
+            continue(data_off + padded)
+        }
+        if typeflag == 120u8 || typeflag == 103u8 { // PAX headers ('x' per-file, 'g' global)
+            let is_g = typeflag == 103u8
+            let pm = parse_pax_records(bytes[data_off..data_off + size], is_g, mut warnings)
+            if !is_g {
+                if pm.path.len() > 0u64 { pax_path = pm.path }
+                if pm.has_size { pax_has_size = true; pax_size = pm.size }
+            }
+            continue(data_off + padded)
+        }
+        let full_name = if pax_path.len() > 0u64 {
+            let pn = pax_path.clone()
+            pax_path = ""
+            if long_name.len() > 0u64 { long_name = "" }
+            pn
+        } else if long_name.len() > 0u64 {
             let ln = long_name.clone()
             long_name = ""
             ln
@@ -159,13 +273,6 @@ pub fn inspect_tar(bytes: [u8], path: str, format_label: str) -> ArchiveReport {
             "$prefix/$raw_name"
         } else {
             raw_name
-        }
-        if typeflag == 76u8 && size <= 4096u64 { // GNU LongName 'L'
-            long_name = rd_ascii_trim(bytes, data_off, size)
-            continue(data_off + padded)
-        }
-        if typeflag == 120u8 || typeflag == 103u8 { // PAX headers
-            continue(data_off + padded)
         }
         let is_sym = typeflag == 50u8 || typeflag == 49u8 // symlink/hardlink
         let is_trav = is_unsafe_member_path(full_name)
