@@ -1,7 +1,8 @@
 // Function-level Blood source analyzer & least-privilege capability auditor (caps: []).
 // Extracts `fn`/`pub fn` signatures with `needs { ... }` / `fails { ... }`,
 // `extern service` bindings, `@export` / `@c_fn` boundaries, `tls.Unaudited` /
-// `tls.Disabled` / `tls.openssl` backend selections (Blood 0.0.27+), and computes
+// `tls.Disabled` / `tls.awslc` / `crypto.awslc` (Blood 0.0.28+) and legacy
+// `tls.openssl` / `crypto.openssl` (removed in 0.0.28) backend selections, and computes
 // actual host capabilities referenced vs manifest `caps` (over-privilege detection).
 
 @derive(Eq, Show)
@@ -34,6 +35,8 @@ pub struct SourceAuditSummary {
     pub uses_tls_disabled: bool
     pub uses_tls_openssl: bool
     pub uses_crypto_openssl: bool
+    pub uses_tls_awslc: bool
+    pub uses_crypto_awslc: bool
     pub uses_std_unsafe: bool
     pub uses_libc: bool
 }
@@ -125,6 +128,8 @@ pub fn audit_blood_source_ast(src: str, file_path: str) -> SourceAuditSummary {
     let uses_tls_disabled = false
     let uses_tls_openssl = false
     let uses_crypto_openssl = false
+    let uses_tls_awslc = false
+    let uses_crypto_awslc = false
     let uses_std_unsafe = false
     let uses_libc = false
 
@@ -151,6 +156,8 @@ pub fn audit_blood_source_ast(src: str, file_path: str) -> SourceAuditSummary {
             if trimmed.contains("tls.Disabled") { uses_tls_disabled = true }
             if trimmed.contains("tls.openssl") { uses_tls_openssl = true }
             if trimmed.contains("crypto.openssl") { uses_crypto_openssl = true }
+            if trimmed.contains("tls.awslc") { uses_tls_awslc = true }
+            if trimmed.contains("crypto.awslc") { uses_crypto_awslc = true }
             if trimmed.contains("std.Unsafe") { uses_std_unsafe = true }
             if trimmed.contains("std.os.Libc") { uses_libc = true }
             if trimmed.contains("std.sys.Fs.") { observed_caps = observed_caps | CAP_FS }
@@ -259,6 +266,8 @@ pub fn audit_blood_source_ast(src: str, file_path: str) -> SourceAuditSummary {
         uses_tls_disabled: uses_tls_disabled
         uses_tls_openssl: uses_tls_openssl
         uses_crypto_openssl: uses_crypto_openssl
+        uses_tls_awslc: uses_tls_awslc
+        uses_crypto_awslc: uses_crypto_awslc
         uses_std_unsafe: uses_std_unsafe
         uses_libc: uses_libc
     }

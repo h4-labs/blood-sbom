@@ -63,7 +63,7 @@ pub fn all_rule_docs() -> Vec<RuleDoc> {
         RuleDoc { id: "BSBOM-TLS-001", title: "Unaudited Blood TLS in source", severity: "high",
             tags: ["tls", "crypto", "cbom", "cwe-295"],
             rationale: "Blood's pure-Blood TLS stack is pre-alpha and unaudited.",
-            remediation: "Terminate TLS via Caddy/nginx/HAProxy/Cloudflare, select `tls.openssl`, or enforce `tls.Disabled`." },
+            remediation: "Terminate TLS via Caddy/nginx/HAProxy/Cloudflare, migrate to `tls.awslc` (Blood 0.0.28+), or enforce `tls.Disabled`." },
         RuleDoc { id: "BSBOM-TLS-002", title: "Unaudited Blood TLS dependency", severity: "high",
             tags: ["tls", "crypto", "cbom", "cwe-295"],
             rationale: "Non-test dependency pulls in `tls`, `tls.io`, or `http.tls`.",
@@ -75,7 +75,7 @@ pub fn all_rule_docs() -> Vec<RuleDoc> {
         RuleDoc { id: "BSBOM-CRYPTO-002", title: "Unaudited Blood crypto dependency", severity: "medium",
             tags: ["crypto", "cbom", "cwe-327"],
             rationale: "Non-test dependency pulls in `crypto`, `bls`, `jwt`, `kzg`, `merkle`, or `secp256k1`.",
-            remediation: "Use audited native crypto providers (e.g., `crypto.openssl`) for production systems." },
+            remediation: "Migrate to `crypto.awslc` (Blood 0.0.28+) or an audited native crypto provider for production systems." },
         RuleDoc { id: "BSBOM-THORN-001", title: "Unpinned thorn.lock revision", severity: "medium",
             tags: ["supply-chain", "pinning", "thorn", "slsa"],
             rationale: "Thorn recipe lacks a 40-hex commit revision.",
@@ -144,6 +144,10 @@ pub fn all_rule_docs() -> Vec<RuleDoc> {
             tags: ["capabilities", "manifest", "supply-chain", "cwe-250"],
             rationale: "Blood 0.0.27+ requires an explicit `source:` field on workspace root `Grant` entries to prevent ambiguous dependency authority.",
             remediation: "Add `source: .Blood` / `.Git { ... }` / `.Path { ... }` to the root `Grant` entry in `workspace.blood`." },
+        RuleDoc { id: "BSBOM-CRYPTO-003", title: "Removed Blood 0.0.27 OpenSSL backend referenced", severity: "medium",
+            tags: ["blood-0.0.28", "deprecated", "crypto", "migration"],
+            rationale: "Blood 0.0.28 (#12067) removed `tls.openssl` and `crypto.openssl` in favor of statically linked `tls.awslc` and `crypto.awslc` via `Ffi.archives`.",
+            remediation: "Switch dependencies and `provide` blocks to `tls.awslc` / `crypto.awslc` and verify pinned `Ffi.archives` digests." },
     ]
 }
 

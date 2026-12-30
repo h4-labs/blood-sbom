@@ -95,7 +95,7 @@ fn tools_list_json() -> str {
 fn format_least_privilege_json(rep: ScanReport) -> str {
     let out = std.bytes.Bytes.new()
     let excess = overprivileged_caps(rep.total_effective_caps, rep.observed_caps)
-    let tls_be = if rep.tls_disabled_explicit { "disabled" } else if rep.tls_openssl_explicit { "openssl" } else { "default" }
+    let tls_be = if rep.tls_disabled_explicit { "disabled" } else if rep.tls_awslc_explicit { "awslc" } else if rep.tls_openssl_explicit { "openssl" } else { "default" }
     out.push_byte(123u8)
     push_kv_str(mut out, "root_name", rep.root_name, false)
     push_kv_str(mut out, "toolchain", rep.toolchain, true)

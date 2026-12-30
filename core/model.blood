@@ -351,6 +351,9 @@ pub struct ScanBundle {
     pub tls_unaudited_explicit: bool
     pub tls_disabled_explicit: bool
     pub tls_openssl_explicit: bool
+    pub crypto_openssl_explicit: bool
+    pub tls_awslc_explicit: bool
+    pub crypto_awslc_explicit: bool
     pub advisories: Vec<Advisory>
     pub parse_warnings: Vec<str>
     pub files_scanned: u64
@@ -377,6 +380,9 @@ pub struct ScanReport {
     pub reachability: ReachabilityReport
     pub tls_disabled_explicit: bool
     pub tls_openssl_explicit: bool
+    pub crypto_openssl_explicit: bool
+    pub tls_awslc_explicit: bool
+    pub crypto_awslc_explicit: bool
     pub findings: Vec<Finding>
     pub vex: Vec<VexStatement>
     pub total_effective_caps: u16
@@ -423,6 +429,9 @@ pub fn empty_bundle(name: str) -> ScanBundle {
         tls_unaudited_explicit: false
         tls_disabled_explicit: false
         tls_openssl_explicit: false
+        crypto_openssl_explicit: false
+        tls_awslc_explicit: false
+        crypto_awslc_explicit: false
         advisories: []
         parse_warnings: []
         files_scanned: 0u64

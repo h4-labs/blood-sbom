@@ -166,6 +166,9 @@ pub fn parse_spdx_json(src: str) -> Result<ScanReport, str> {
         }
         tls_disabled_explicit: false
         tls_openssl_explicit: false
+        crypto_openssl_explicit: false
+        tls_awslc_explicit: false
+        crypto_awslc_explicit: false
         findings: []
         vex: []
         total_effective_caps: total_caps

@@ -17,6 +17,9 @@ pub fn emit_snapshot_json(report: ScanReport, pretty: bool) -> str {
     push_kv_u64(mut out, "pub_fn_count", report.pub_fn_count, true)
     push_kv_bool(mut out, "tls_disabled_explicit", report.tls_disabled_explicit, true)
     push_kv_bool(mut out, "tls_openssl_explicit", report.tls_openssl_explicit, true)
+    push_kv_bool(mut out, "crypto_openssl_explicit", report.crypto_openssl_explicit, true)
+    push_kv_bool(mut out, "tls_awslc_explicit", report.tls_awslc_explicit, true)
+    push_kv_bool(mut out, "crypto_awslc_explicit", report.crypto_awslc_explicit, true)
     push_kv_bool(mut out, "has_cycles", report.has_cycles, true)
     push_kv_u64(mut out, "files_scanned", report.files_scanned, true)
     push_kv_u64(mut out, "bytes_scanned", report.bytes_scanned, true)
@@ -388,6 +391,9 @@ pub fn parse_snapshot_json(src: str) -> Result<ScanReport, str> {
         }
         tls_disabled_explicit: json_bool_or(root, "tls_disabled_explicit", false)
         tls_openssl_explicit: json_bool_or(root, "tls_openssl_explicit", false)
+        crypto_openssl_explicit: json_bool_or(root, "crypto_openssl_explicit", false)
+        tls_awslc_explicit: json_bool_or(root, "tls_awslc_explicit", false)
+        crypto_awslc_explicit: json_bool_or(root, "crypto_awslc_explicit", false)
         findings: findings
         vex: []
         total_effective_caps: total_caps

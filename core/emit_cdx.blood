@@ -74,7 +74,7 @@ pub fn emit_cyclonedx(report: ScanReport, pretty: bool) -> str {
     push_prop(mut out, "blood:pub_fn_count", "${report.pub_fn_count}", true)
     push_prop(mut out, "blood:reachable_sinks", "${report.reachability.reachable_sink_count}", true)
     push_prop(mut out, "blood:unreachable_sinks", "${report.reachability.unreachable_sink_count}", true)
-    let tls_be = if report.tls_disabled_explicit { "disabled" } else if report.tls_openssl_explicit { "openssl" } else { "default" }
+    let tls_be = if report.tls_disabled_explicit { "disabled" } else if report.tls_awslc_explicit { "awslc" } else if report.tls_openssl_explicit { "openssl" } else { "default" }
     push_prop(mut out, "blood:tls_backend", tls_be, true)
     push_prop(mut out, "blood:has_cycles", if report.has_cycles { "true" } else { "false" }, true)
     out.push_byte(93u8)
@@ -237,8 +237,9 @@ pub fn emit_cyclonedx(report: ScanReport, pretty: bool) -> str {
             out.push_byte(125u8)
         }
     }
-    if report.tls_disabled_explicit || report.tls_openssl_explicit {
-        let label = if report.tls_disabled_explicit { "tls.Disabled" } else { "tls.openssl" }
+    if report.tls_disabled_explicit || report.tls_awslc_explicit || report.tls_openssl_explicit {
+        let label = if report.tls_disabled_explicit { "tls.Disabled" } else if report.tls_awslc_explicit { "tls.awslc" } else { "tls.openssl" }
+        let audit_val = if report.tls_disabled_explicit { "disabled" } else if report.tls_awslc_explicit { "awslc_unaudited" } else { "openssl_removed_0.0.28" }
         if !first_comp { out.push_byte(44u8) }
         first_comp = false
         out.push_byte(123u8)
@@ -251,21 +252,41 @@ pub fn emit_cyclonedx(report: ScanReport, pretty: bool) -> str {
         out.push_byte(125u8)
         push_kv_key(mut out, "properties", true)
         out.push_byte(91u8)
-        push_prop(mut out, "blood:audited", if report.tls_disabled_explicit { "disabled" } else { "openssl" }, false)
+        push_prop(mut out, "blood:audited", audit_val, false)
         out.push_byte(93u8)
         out.push_byte(125u8)
     }
-    // Emit CBOM cryptographic-asset entries for native OpenSSL/crypto binary imports
+    if report.crypto_awslc_explicit {
+        if !first_comp { out.push_byte(44u8) }
+        first_comp = false
+        out.push_byte(123u8)
+        push_kv_str(mut out, "type", "cryptographic-asset", false)
+        push_kv_str(mut out, "bom-ref", "cbom:crypto_awslc", true)
+        push_kv_str(mut out, "name", "crypto.awslc", true)
+        push_kv_key(mut out, "cryptoProperties", true)
+        out.push_byte(123u8)
+        push_kv_str(mut out, "assetType", "algorithm", false)
+        out.push_byte(125u8)
+        push_kv_key(mut out, "properties", true)
+        out.push_byte(91u8)
+        push_prop(mut out, "blood:audited", "awslc_unaudited", false)
+        out.push_byte(93u8)
+        out.push_byte(125u8)
+    }
+    // Emit CBOM cryptographic-asset entries for native OpenSSL / AWS-LC / Argon2 binary imports
     for bi in report.binaries {
         for rs in bi.risk_symbols {
             if !rs.contains("crypto_native") { continue }
-            let asset = if rs.contains("SSL_CTX_new") { "OpenSSL TLS (SSL_CTX_new)" } else { "OpenSSL EVP (EVP_DigestInit_ex)" }
+            let is_awslc = rs.contains("anomaly_awslc_")
+            let is_argon2 = rs.contains("anomaly_argon2_")
+            let asset = if is_awslc { "Blood AWS-LC v5.19.0 (anomaly_awslc_*)" } else if is_argon2 { "Blood Argon2 20190702 (anomaly_argon2_*)" } else if rs.contains("SSL_CTX_new") { "OpenSSL TLS (SSL_CTX_new)" } else { "OpenSSL EVP (EVP_DigestInit_ex)" }
+            let audit_tag = if is_awslc { "native_awslc" } else if is_argon2 { "native_argon2" } else { "native_openssl" }
             let dup = for x in cbom_seen { if x == asset { break true } } else { false }
             if dup { continue }
             cbom_seen.push(asset.clone())
             if !first_comp { out.push_byte(44u8) }
             first_comp = false
-            let is_ssl = rs.contains("SSL_CTX_new")
+            let is_ssl = rs.contains("SSL_CTX_new") || (is_awslc && rs.contains("SSL_"))
             out.push_byte(123u8)
             push_kv_str(mut out, "type", "cryptographic-asset", false)
             push_kv_str(mut out, "bom-ref", "cbom:${safe_id(asset)}", true)
@@ -276,7 +297,7 @@ pub fn emit_cyclonedx(report: ScanReport, pretty: bool) -> str {
             out.push_byte(125u8)
             push_kv_key(mut out, "properties", true)
             out.push_byte(91u8)
-            push_prop(mut out, "blood:audited", "native_openssl", false)
+            push_prop(mut out, "blood:audited", audit_tag, false)
             push_prop(mut out, "binary:path", bi.path, true)
             out.push_byte(93u8)
             out.push_byte(125u8)

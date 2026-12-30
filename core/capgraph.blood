@@ -668,6 +668,17 @@ pub fn analyze_bundle(bundle: ScanBundle) -> ScanReport {
             })
         }
     }
+    if bundle.tls_openssl_explicit || bundle.crypto_openssl_explicit {
+        findings.push(Finding {
+            rule_id: "BSBOM-CRYPTO-003"
+            severity: .Medium
+            message: "Source references removed Blood 0.0.27 OpenSSL backend (tls.openssl / crypto.openssl); migrate to tls.awslc / crypto.awslc (note: Blood 0.0.28+ marks both unaudited pre-alpha)"
+            component: bundle.root_name.clone()
+            file: "package.blood"
+            line: 1u64
+            evidence: if bundle.tls_openssl_explicit { "tls.openssl" } else { "crypto.openssl" }
+        })
+    }
     let recommended_caps = bundle.observed_caps
     if bundle.pkg_audits.len() > 0u64 {
         for pa in bundle.pkg_audits {
@@ -767,6 +778,9 @@ pub fn analyze_bundle(bundle: ScanBundle) -> ScanReport {
         reachability: reachability
         tls_disabled_explicit: bundle.tls_disabled_explicit
         tls_openssl_explicit: bundle.tls_openssl_explicit
+        crypto_openssl_explicit: bundle.crypto_openssl_explicit
+        tls_awslc_explicit: bundle.tls_awslc_explicit
+        crypto_awslc_explicit: bundle.crypto_awslc_explicit
         findings: findings
         vex: vex
         total_effective_caps: total_caps

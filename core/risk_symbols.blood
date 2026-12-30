@@ -64,7 +64,15 @@ pub fn classify_symbol(raw: str) -> Option<RiskSymbol> {
         // Native cryptography / TLS
         "SSL_CTX_new" => .Some(RiskSymbol { symbol: raw.clone(), category: "crypto_native", severity: .Info, rationale: "links OpenSSL TLS context" })
         "EVP_DigestInit_ex" => .Some(RiskSymbol { symbol: raw.clone(), category: "crypto_native", severity: .Info, rationale: "links OpenSSL EVP digest" })
-        _ => .None
+        _ => {
+            if sym.starts_with("anomaly_awslc_") {
+                .Some(RiskSymbol { symbol: raw.clone(), category: "crypto_native", severity: .Info, rationale: "links Blood 0.0.28+ static AWS-LC (v5.19.0) backend" })
+            } else if sym.starts_with("anomaly_argon2_") {
+                .Some(RiskSymbol { symbol: raw.clone(), category: "crypto_native", severity: .Info, rationale: "links Blood 0.0.28+ static Argon2 (20190702) backend" })
+            } else {
+                .None
+            }
+        }
     }
 }
 

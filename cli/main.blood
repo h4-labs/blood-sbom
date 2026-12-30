@@ -96,6 +96,9 @@ fn absorb_blood_ast(mut bundle: ScanBundle, txt: str, path: str) -> (u16, u64, u
     if ast.uses_tls_unaudited { bundle.tls_unaudited_explicit = true }
     if ast.uses_tls_disabled { bundle.tls_disabled_explicit = true }
     if ast.uses_tls_openssl { bundle.tls_openssl_explicit = true }
+    if ast.uses_crypto_openssl { bundle.crypto_openssl_explicit = true }
+    if ast.uses_tls_awslc { bundle.tls_awslc_explicit = true }
+    if ast.uses_crypto_awslc { bundle.crypto_awslc_explicit = true }
     (ast.observed_caps, fcount, pcount)
 }
 

@@ -763,7 +763,7 @@ test "CycloneDX 1.6 ingest and cross-SBOM diff" {
 
 test "rules catalog contains 33 unique rules and matches SARIF" {
     let docs = all_rule_docs()
-    assert docs.len() == 33u64
+    assert docs.len() == 34u64
     for i in 0..docs.len() {
         for j in (i + 1u64)..docs.len() {
             assert docs[i].id != docs[j].id
@@ -1019,7 +1019,7 @@ test "CycloneDX 1.6 CBOM includes native OpenSSL binary symbols" {
 
 test "rule tags, CWE taxonomy, and SARIF properties.tags" {
     let docs = all_rule_docs()
-    assert docs.len() == 33u64
+    assert docs.len() == 34u64
     for d in docs {
         assert d.tags.len() >= 2u64
     }
@@ -1120,4 +1120,41 @@ test "TAR PAX hardening catches duplicate keys, global overrides, empty values, 
     assert w_all.contains("repeats key 'path'")
     assert w_all.contains("disagrees with USTAR size")
     assert w_all.contains("unsafe traversal")
+}
+
+test "Blood 0.0.28 AWS-LC/Argon2 CBOM and removed OpenSSL backend detection" {
+    let ast_awslc = audit_blood_source_ast("pub fn f() { let _ = tls.awslc; let _ = crypto.awslc }", "src/net.blood")
+    assert ast_awslc.uses_tls_awslc && ast_awslc.uses_crypto_awslc
+
+    let ast_old = audit_blood_source_ast("pub fn g() { let _ = tls.openssl; let _ = crypto.openssl }", "src/legacy.blood")
+    assert ast_old.uses_tls_openssl && ast_old.uses_crypto_openssl
+
+    let rs = classify_symbols(["anomaly_awslc_SSL_CTX_new", "anomaly_argon2_hash_raw"])
+    assert rs.len() == 2u64
+    assert rs[0].category == "crypto_native"
+    assert rs[1].category == "crypto_native"
+
+    let b = empty_bundle("awslc_app")
+    b.tls_awslc_explicit = true
+    b.crypto_awslc_explicit = true
+    b.tls_openssl_explicit = true
+    b.binaries.push(BinInfo {
+        path: "app", format: "elf64", arch: "x86_64", sha256: "", size_bytes: 0u64,
+        imports: [], exports: [],
+        risk_symbols: ["anomaly_awslc_SSL_CTX_new (crypto_native)", "anomaly_argon2_hash_raw (crypto_native)"],
+        rpaths: [], interp: "", soname: "", min_glibc: "", isa_note: "",
+        has_rwx: false, is_pie: true, has_nx: true, has_aslr: true, has_adhoc_sig: false,
+        is_signed: false, wasm_import_count: 0u64, wasm_max_pages: .None, warnings: [],
+    })
+    let rep = analyze_bundle(b)
+    let has_c003 = for f in rep.findings { if f.rule_id == "BSBOM-CRYPTO-003" { break true } } else { false }
+    assert has_c003
+    let cdx = emit_cyclonedx(rep, false)
+    assert cdx.contains("\"name\":\"tls.awslc\"")
+    assert cdx.contains("\"name\":\"crypto.awslc\"")
+    assert cdx.contains("awslc_unaudited")
+    assert cdx.contains("Blood AWS-LC v5.19.0")
+    assert cdx.contains("Blood Argon2 20190702")
+    assert cdx.contains("native_awslc")
+    assert cdx.contains("native_argon2")
 }
