@@ -1,0 +1,219 @@
+// Deterministic parsers for Blood `package.lock` and Thorn `thorn.lock` (JSON v1).
+
+fn parse_locked_dep_record(toks: [Tok], brace_pos: u64) -> (LockedDep, u64) {
+    let name = ""
+    let url = ""
+    let version = ""
+    let ref_name = ""
+    let commit = ""
+    let hash = ""
+    let path = ""
+    let deps: Vec<str> = []
+    let caps_declared = false
+    let caps_mask: u16 = 0u16
+    let test_only = false
+
+    let end = skip_balanced(toks, brace_pos, .LBrace, .RBrace)
+    let i: u64 = brace_pos + 1u64
+    while (i < end && i < toks.len()) {
+        if toks[i].kind == .RBrace { break }
+        if toks[i].kind == .Ident && i + 1u64 < end && toks[i + 1u64].kind == .Colon {
+            let field = toks[i].text.clone()
+            let vpos = i + 2u64
+            match field {
+                "name" => {
+                    if vpos < end && toks[vpos].kind == .Str { name = toks[vpos].text.clone(); i = vpos + 1u64; continue }
+                }
+                "url" => {
+                    if vpos < end && toks[vpos].kind == .Str { url = toks[vpos].text.clone(); i = vpos + 1u64; continue }
+                }
+                "version" => {
+                    if vpos < end && toks[vpos].kind == .Str { version = toks[vpos].text.clone(); i = vpos + 1u64; continue }
+                }
+                "ref" => {
+                    if vpos < end && toks[vpos].kind == .Str { ref_name = toks[vpos].text.clone(); i = vpos + 1u64; continue }
+                }
+                "commit" => {
+                    if vpos < end && toks[vpos].kind == .Str { commit = toks[vpos].text.clone(); i = vpos + 1u64; continue }
+                }
+                "hash" => {
+                    if vpos < end && toks[vpos].kind == .Str { hash = toks[vpos].text.clone(); i = vpos + 1u64; continue }
+                }
+                "path" => {
+                    if vpos < end && toks[vpos].kind == .Str { path = toks[vpos].text.clone(); i = vpos + 1u64; continue }
+                }
+                "deps" => {
+                    if vpos < end && toks[vpos].kind == .LBracket {
+                        let (xs, next_i) = parse_str_array(toks, vpos)
+                        deps = xs
+                        i = next_i
+                        continue
+                    }
+                }
+                "caps" => {
+                    if vpos < end && toks[vpos].kind == .LBracket {
+                        let (m, next_i) = parse_caps_array(toks, vpos)
+                        caps_declared = true
+                        caps_mask = m
+                        i = next_i
+                        continue
+                    }
+                }
+                "test_only" => {
+                    if vpos < end && toks[vpos].kind == .Ident {
+                        test_only = toks[vpos].text == "true"
+                        i = vpos + 1u64
+                        continue
+                    }
+                }
+                _ => {
+                    if vpos < end && toks[vpos].kind == .LBrace {
+                        i = skip_balanced(toks, vpos, .LBrace, .RBrace)
+                        continue
+                    }
+                    if vpos < end && toks[vpos].kind == .LBracket {
+                        i = skip_balanced(toks, vpos, .LBracket, .RBracket)
+                        continue
+                    }
+                }
+            }
+            i = vpos + 1u64
+            continue
+        }
+        i += 1u64
+    }
+    let ld = LockedDep {
+        name: name
+        url: url
+        version: version
+        ref_name: ref_name
+        commit: commit
+        hash: hash
+        path: path
+        deps: deps
+        caps_declared: caps_declared
+        caps_mask: caps_mask
+        test_only: test_only
+    }
+    (ld, end)
+}
+
+/// Parses a Blood `package.lock` file (`Lock { deps: [ LockedDep { ... } ] }`).
+pub fn parse_package_lock(src: str) -> Vec<LockedDep> {
+    let out: Vec<LockedDep> = []
+    let toks = tokenize(src)
+    let start: u64 = 0u64
+    let found = false
+    for idx in 0..toks.len() {
+        if toks[idx].kind == .Ident && toks[idx].text == "Lock" && idx + 1u64 < toks.len() && toks[idx + 1u64].kind == .LBrace {
+            start = idx + 1u64
+            found = true
+            break
+        }
+    }
+    if !found {
+        return out
+    }
+    let end = skip_balanced(toks, start, .LBrace, .RBrace)
+    let i: u64 = start + 1u64
+    while (i < end && i < toks.len()) {
+        if toks[i].kind == .Ident && toks[i].text == "LockedDep" && i + 1u64 < end && toks[i + 1u64].kind == .LBrace {
+            let (ld, next_i) = parse_locked_dep_record(toks, i + 1u64)
+            if ld.name.len() > 0u64 {
+                out.push(ld)
+            }
+            i = next_i
+            continue
+        }
+        i += 1u64
+    }
+    out
+}
+
+/// Extracts short package name from Thorn key (e.g. "registry:<hex>:libc" -> "libc").
+fn thorn_pkg_name(key: str) -> str {
+    if key.starts_with("registry:") {
+        let parts = key.split(":")
+        if parts.len() >= 3u64 {
+            return parts[parts.len() - 1u64].clone()
+        }
+    }
+    if key.starts_with("root:") {
+        let rest = key[5..key.len()].clone()
+        match (try rest.find("@")) {
+            .Ok(at) => return rest[0..at].clone()
+            .Err(_) => return rest
+        }
+    }
+    key.clone()
+}
+
+/// Parses a Thorn `thorn.lock` JSON v1 document using std.json.Cursor.
+pub fn parse_thorn_lock(src: str, lock_path: str) -> Result<ThornLock, str> {
+    let bytes = std.bytes.of_str(src)
+    let root = std.json.Cursor.new(bytes.view_of())
+    let ver = try { root.u64_or("version", 0u64)? } catch { _ => return .Err("invalid thorn.lock JSON") }
+    if ver == 0u64 {
+        return .Err("thorn.lock missing version field")
+    }
+    let packages: Vec<ThornPackage> = []
+    let sources: Vec<ThornSource> = []
+
+    match (try { root.opt_field("packages")? } catch { _ => .None }) {
+        .Some(pkgs_cur) => {
+            let cur = pkgs_cur
+            let limit: u64 = 0u64
+            loop (limit = 0u64) {
+                if limit >= 4096u64 { break }
+                match (try { cur.next_field()? } catch { _ => .None }) {
+                    .Some(f) => {
+                        let key = std.text.from_utf8_lossy(f.key_raw)
+                        let vcur = f.value
+                        let recipe = try { vcur.str_or("recipe", "")? } catch { _ => "" }
+                        let bundle = try { vcur.str_or("bundle", "")? } catch { _ => "" }
+                        let revision = try { vcur.str_or("revision", "")? } catch { _ => "" }
+                        let version = try { vcur.str_or("version", "")? } catch { _ => "" }
+                        packages.push(ThornPackage {
+                            key: key.clone()
+                            name: thorn_pkg_name(key)
+                            version: version
+                            recipe: recipe
+                            bundle: bundle
+                            revision: revision
+                        })
+                        continue(limit + 1u64)
+                    }
+                    .None => break
+                }
+            }
+        }
+        .None => {}
+    }
+
+    match (try { root.opt_field("sources")? } catch { _ => .None }) {
+        .Some(srcs_cur) => {
+            let cur = srcs_cur
+            let limit: u64 = 0u64
+            loop (limit = 0u64) {
+                if limit >= 8192u64 { break }
+                match (try { cur.next_field()? } catch { _ => .None }) {
+                    .Some(f) => {
+                        let url = std.text.from_utf8_lossy(f.key_raw)
+                        let sha = try { f.value.as_str()? } catch { _ => "" }
+                        sources.push(ThornSource { url: url, sha256: sha })
+                        continue(limit + 1u64)
+                    }
+                    .None => break
+                }
+            }
+        }
+        .None => {}
+    }
+
+    .Ok(ThornLock {
+        schema_version: ver
+        packages: packages
+        sources: sources
+        path: lock_path.clone()
+    })
+}

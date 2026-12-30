@@ -1,0 +1,609 @@
+// Pure-Blood, bounds-checked, zero-panic binary inspector (caps: []).
+// Inspects ELF64, Mach-O 64, PE32/PE32+, and WebAssembly v1 modules.
+
+pub const MAX_BIN_ENTRIES: u64 = 4096u64
+
+fn rd_u16_le(b: [u8], off: u64) -> Option<u16> {
+    if off + 2u64 > b.len() { return .None }
+    .Some(b[off].to_u16() | (b[off + 1u64].to_u16() << 8u16))
+}
+
+fn rd_u16_be(b: [u8], off: u64) -> Option<u16> {
+    if off + 2u64 > b.len() { return .None }
+    .Some((b[off].to_u16() << 8u16) | b[off + 1u64].to_u16())
+}
+
+fn rd_u32_le(b: [u8], off: u64) -> Option<u32> {
+    if off + 4u64 > b.len() { return .None }
+    let v: u32 = b[off].to_u32()
+        | (b[off + 1u64].to_u32() << 8u32)
+        | (b[off + 2u64].to_u32() << 16u32)
+        | (b[off + 3u64].to_u32() << 24u32)
+    .Some(v)
+}
+
+fn rd_u32_be(b: [u8], off: u64) -> Option<u32> {
+    if off + 4u64 > b.len() { return .None }
+    let v: u32 = (b[off].to_u32() << 24u32)
+        | (b[off + 1u64].to_u32() << 16u32)
+        | (b[off + 2u64].to_u32() << 8u32)
+        | b[off + 3u64].to_u32()
+    .Some(v)
+}
+
+fn rd_u64_le(b: [u8], off: u64) -> Option<u64> {
+    if off + 8u64 > b.len() { return .None }
+    let lo = rd_u32_le(b, off)?.to_u64()
+    let hi = rd_u32_le(b, off + 4u64)?.to_u64()
+    .Some(lo | (hi << 32u64))
+}
+
+fn rd_u64_be(b: [u8], off: u64) -> Option<u64> {
+    if off + 8u64 > b.len() { return .None }
+    let hi = rd_u32_be(b, off)?.to_u64()
+    let lo = rd_u32_be(b, off + 4u64)?.to_u64()
+    .Some((hi << 32u64) | lo)
+}
+
+fn rd_cstr(b: [u8], off: u64, max_len: u64) -> str {
+    if off >= b.len() { return "" }
+    let end = if off + max_len < b.len() { off + max_len } else { b.len() }
+    let buf = std.bytes.Bytes.new()
+    let i: u64 = off
+    while (i < end && b[i] != 0u8) {
+        buf.push_byte(b[i])
+        i += 1u64
+    }
+    std.text.from_utf8_lossy(buf.view_of())
+}
+
+fn rd_uleb128(b: [u8], pos: u64) -> Option<(u64, u64)> {
+    let result: u64 = 0u64
+    let shift: u64 = 0u64
+    let i: u64 = pos
+    loop (result = 0u64, shift = 0u64, i = pos) {
+        if i >= b.len() || shift >= 64u64 { return .None }
+        let byte = b[i]
+        let payload = (byte & 0x7fu8).to_u64()
+        if shift == 63u64 && payload > 1u64 { return .None }
+        let next_res = result | (payload << shift)
+        if (byte & 0x80u8) == 0u8 {
+            return .Some((next_res, i + 1u64))
+        }
+        continue(next_res, shift + 7u64, i + 1u64)
+    }
+    .None
+}
+
+fn push_unique(mut xs: Vec<str>, val: str) {
+    if val.len() == 0u64 || xs.len() >= MAX_BIN_ENTRIES { return }
+    for x in xs {
+        if x == val { return }
+    }
+    xs.push(val.clone())
+}
+
+/// Inspects an ELF64 binary (little or big endian).
+fn inspect_elf64(b: [u8], path: str, sha: str) -> BinInfo {
+    let imports: Vec<str> = []
+    let exports: Vec<str> = []
+    let rpaths: Vec<str> = []
+    let warnings: Vec<str> = []
+    let interp = ""
+    let has_rwx = false
+    let le = b.len() > 5u64 && b[5] == 1u8
+    let e_machine = if le { rd_u16_le(b, 18u64) ?? 0u16 } else { rd_u16_be(b, 18u64) ?? 0u16 }
+    let arch = match e_machine {
+        62u16 => "x86_64"
+        183u16 => "aarch64"
+        40u16 => "arm"
+        243u16 => "riscv64"
+        _ => "unknown($e_machine)"
+    }
+    let e_phoff = if le { rd_u64_le(b, 32u64) ?? 0u64 } else { rd_u64_be(b, 32u64) ?? 0u64 }
+    let e_shoff = if le { rd_u64_le(b, 40u64) ?? 0u64 } else { rd_u64_be(b, 40u64) ?? 0u64 }
+    let e_phentsize = (if le { rd_u16_le(b, 54u64) ?? 0u16 } else { rd_u16_be(b, 54u64) ?? 0u16 }).to_u64()
+    let e_phnum = (if le { rd_u16_le(b, 56u64) ?? 0u16 } else { rd_u16_be(b, 56u64) ?? 0u16 }).to_u64()
+    let e_shentsize = (if le { rd_u16_le(b, 58u64) ?? 0u16 } else { rd_u16_be(b, 58u64) ?? 0u16 }).to_u64()
+    let e_shnum = (if le { rd_u16_le(b, 60u64) ?? 0u16 } else { rd_u16_be(b, 60u64) ?? 0u16 }).to_u64()
+
+    // Collect PT_LOAD segments for VA->offset translation, PT_INTERP, PT_DYNAMIC, and RWX check
+    let seg_vaddr: Vec<u64> = []
+    let seg_off: Vec<u64> = []
+    let seg_filesz: Vec<u64> = []
+    let dyn_off: u64 = 0u64
+    let dyn_sz: u64 = 0u64
+
+    let ph_limit = if e_phnum < MAX_BIN_ENTRIES { e_phnum } else { MAX_BIN_ENTRIES }
+    if e_phentsize >= 56u64 {
+        for i in 0..ph_limit {
+            let off = e_phoff + i * e_phentsize
+            if off + 56u64 > b.len() { break }
+            let p_type = if le { rd_u32_le(b, off) ?? 0u32 } else { rd_u32_be(b, off) ?? 0u32 }
+            let p_flags = if le { rd_u32_le(b, off + 4u64) ?? 0u32 } else { rd_u32_be(b, off + 4u64) ?? 0u32 }
+            let p_offset = if le { rd_u64_le(b, off + 8u64) ?? 0u64 } else { rd_u64_be(b, off + 8u64) ?? 0u64 }
+            let p_vaddr = if le { rd_u64_le(b, off + 16u64) ?? 0u64 } else { rd_u64_be(b, off + 16u64) ?? 0u64 }
+            let p_filesz = if le { rd_u64_le(b, off + 32u64) ?? 0u64 } else { rd_u64_be(b, off + 32u64) ?? 0u64 }
+            if p_type == 1u32 { // PT_LOAD
+                if (p_flags & 3u32) == 3u32 { // PF_X | PF_W
+                    has_rwx = true
+                    warnings.push("ELF has writable+executable (RWX) PT_LOAD segment")
+                }
+                seg_vaddr.push(p_vaddr)
+                seg_off.push(p_offset)
+                seg_filesz.push(p_filesz)
+            } else if p_type == 3u32 && p_offset < b.len() { // PT_INTERP
+                interp = rd_cstr(b, p_offset, 256u64)
+            } else if p_type == 2u32 { // PT_DYNAMIC
+                dyn_off = p_offset
+                dyn_sz = p_filesz
+            } else if p_type == 0x6474e551u32 { // PT_GNU_STACK
+                if (p_flags & 1u32) != 0u32 {
+                    has_rwx = true
+                    warnings.push("ELF PT_GNU_STACK is executable")
+                }
+            }
+        }
+    }
+
+    // Parse DT_NEEDED, DT_RPATH, DT_RUNPATH, DT_SONAME
+    if dyn_off > 0u64 && dyn_sz >= 16u64 && dyn_off < b.len() {
+        let strtab_va: u64 = 0u64
+        let needed_offs: Vec<u64> = []
+        let rpath_offs: Vec<u64> = []
+        let max_dyn = dyn_sz / 16u64
+        let dlim = if max_dyn < MAX_BIN_ENTRIES { max_dyn } else { MAX_BIN_ENTRIES }
+        for i in 0..dlim {
+            let eoff = dyn_off + i * 16u64
+            if eoff + 16u64 > b.len() { break }
+            let tag = if le { rd_u64_le(b, eoff) ?? 0u64 } else { rd_u64_be(b, eoff) ?? 0u64 }
+            let val = if le { rd_u64_le(b, eoff + 8u64) ?? 0u64 } else { rd_u64_be(b, eoff + 8u64) ?? 0u64 }
+            if tag == 0u64 { break } // DT_NULL
+            if tag == 1u64 { needed_offs.push(val) } // DT_NEEDED
+            else if tag == 5u64 { strtab_va = val } // DT_STRTAB
+            else if tag == 14u64 { // DT_SONAME
+                // resolved below
+            }
+            else if tag == 15u64 || tag == 29u64 { rpath_offs.push(val) } // DT_RPATH / DT_RUNPATH
+        }
+        // Translate strtab_va via PT_LOAD
+        let strtab_off: u64 = 0u64
+        let strtab_found = false
+        for si in 0..seg_vaddr.len() {
+            if strtab_va >= seg_vaddr[si] && strtab_va < seg_vaddr[si] + seg_filesz[si] {
+                strtab_off = seg_off[si] + (strtab_va - seg_vaddr[si])
+                strtab_found = true
+                break
+            }
+        }
+        if strtab_found && strtab_off < b.len() {
+            for noff in needed_offs {
+                let s = rd_cstr(b, strtab_off + noff, 256u64)
+                push_unique(mut imports, s)
+            }
+            for roff in rpath_offs {
+                let s = rd_cstr(b, strtab_off + roff, 512u64)
+                push_unique(mut rpaths, s)
+                if s.contains("$$ORIGIN/..") || s.starts_with("/tmp") || s == "." {
+                    warnings.push("ELF contains potentially unsafe RPATH/RUNPATH: $s")
+                }
+            }
+        }
+    }
+
+    // Check section headers for .dynstr fallback GLIBC version hints (best-effort, bounded)
+    let min_glibc = ""
+    let sh_limit = if e_shnum < 256u64 { e_shnum } else { 256u64 }
+    if e_shentsize >= 64u64 && e_shoff > 0u64 {
+        for i in 0..sh_limit {
+            let soff = e_shoff + i * e_shentsize
+            if soff + 64u64 > b.len() { break }
+            let sh_type = if le { rd_u32_le(b, soff + 4u64) ?? 0u32 } else { rd_u32_be(b, soff + 4u64) ?? 0u32 }
+            if sh_type == 3u32 { // SHT_STRTAB
+                let data_off = if le { rd_u64_le(b, soff + 24u64) ?? 0u64 } else { rd_u64_be(b, soff + 24u64) ?? 0u64 }
+                let data_sz = if le { rd_u64_le(b, soff + 32u64) ?? 0u64 } else { rd_u64_be(b, soff + 32u64) ?? 0u64 }
+                if data_off < b.len() && data_sz > 6u64 && data_sz <= 1048576u64 {
+                    let end = if data_off + data_sz < b.len() { data_off + data_sz } else { b.len() }
+                    let p: u64 = data_off
+                    while (p < end) {
+                        let s = rd_cstr(b, p, 128u64)
+                        if s.starts_with("GLIBC_") && s.len() > 6u64 {
+                            let ver = s[6..s.len()].clone()
+                            if min_glibc.len() == 0u64 {
+                                min_glibc = ver
+                            } else {
+                                match (parse_semver(ver.clone()), parse_semver(min_glibc.clone())) {
+                                    (.Some(a), .Some(c)) => {
+                                        if cmp_semver(a, c) > 0i64 { min_glibc = ver }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        p += s.len() + 1u64
+                    }
+                }
+            }
+        }
+    }
+
+    BinInfo {
+        path: path.clone()
+        format: "elf64"
+        arch: arch
+        sha256: sha.clone()
+        size_bytes: b.len()
+        imports: imports
+        exports: exports
+        rpaths: rpaths
+        interp: interp
+        min_glibc: min_glibc
+        isa_note: ""
+        has_rwx: has_rwx
+        has_adhoc_sig: false
+        is_signed: false
+        wasm_import_count: 0u64
+        wasm_max_pages: .None
+        warnings: warnings
+    }
+}
+
+/// Inspects a Mach-O 64-bit binary (MH_MAGIC_64 / MH_CIGAM_64).
+fn inspect_macho64(b: [u8], path: str, sha: str, le: bool) -> BinInfo {
+    let imports: Vec<str> = []
+    let rpaths: Vec<str> = []
+    let warnings: Vec<str> = []
+    let is_signed = false
+    let cputype = if le { rd_u32_le(b, 4u64) ?? 0u32 } else { rd_u32_be(b, 4u64) ?? 0u32 }
+    let arch = match cputype {
+        0x01000007u32 => "x86_64"
+        0x0100000cu32 => "arm64"
+        _ => "macho($cputype)"
+    }
+    let ncmds = (if le { rd_u32_le(b, 16u64) ?? 0u32 } else { rd_u32_be(b, 16u64) ?? 0u32 }).to_u64()
+    let lim = if ncmds < MAX_BIN_ENTRIES { ncmds } else { MAX_BIN_ENTRIES }
+    let pos: u64 = 32u64
+    for _ in 0..lim {
+        if pos + 8u64 > b.len() { break }
+        let cmd = if le { rd_u32_le(b, pos) ?? 0u32 } else { rd_u32_be(b, pos) ?? 0u32 }
+        let cmdsize = (if le { rd_u32_le(b, pos + 4u64) ?? 0u32 } else { rd_u32_be(b, pos + 4u64) ?? 0u32 }).to_u64()
+        if cmdsize < 8u64 || pos + cmdsize > b.len() { break }
+        // LC_LOAD_DYLIB (0xc), LC_LOAD_WEAK_DYLIB (0x80000018), LC_REEXPORT_DYLIB (0x8000001f)
+        if cmd == 0xcu32 || cmd == 0x80000018u32 || cmd == 0x8000001fu32 {
+            let name_off = (if le { rd_u32_le(b, pos + 8u64) ?? 0u32 } else { rd_u32_be(b, pos + 8u64) ?? 0u32 }).to_u64()
+            if name_off >= 8u64 && name_off < cmdsize {
+                push_unique(mut imports, rd_cstr(b, pos + name_off, cmdsize - name_off))
+            }
+        } else if cmd == 0x8000001cu32 { // LC_RPATH
+            let name_off = (if le { rd_u32_le(b, pos + 8u64) ?? 0u32 } else { rd_u32_be(b, pos + 8u64) ?? 0u32 }).to_u64()
+            if name_off >= 8u64 && name_off < cmdsize {
+                let rp = rd_cstr(b, pos + name_off, cmdsize - name_off)
+                push_unique(mut rpaths, rp)
+                if rp.starts_with("/tmp") || rp == "." {
+                    warnings.push("Mach-O contains potentially unsafe LC_RPATH: $rp")
+                }
+            }
+        } else if cmd == 0x1du32 { // LC_CODE_SIGNATURE
+            is_signed = true
+        }
+        pos += cmdsize
+    }
+    BinInfo {
+        path: path.clone()
+        format: "macho64"
+        arch: arch
+        sha256: sha.clone()
+        size_bytes: b.len()
+        imports: imports
+        exports: []
+        rpaths: rpaths
+        interp: ""
+        min_glibc: ""
+        isa_note: ""
+        has_rwx: false
+        has_adhoc_sig: is_signed
+        is_signed: is_signed
+        wasm_import_count: 0u64
+        wasm_max_pages: .None
+        warnings: warnings
+    }
+}
+
+/// Maps a PE RVA to a file offset using section headers.
+fn pe_rva_to_off(b: [u8], sec_off: u64, nsec: u64, rva: u64) -> Option<u64> {
+    for i in 0..nsec {
+        let s = sec_off + i * 40u64
+        if s + 40u64 > b.len() { break }
+        let v_sz = (rd_u32_le(b, s + 8u64) ?? 0u32).to_u64()
+        let v_addr = (rd_u32_le(b, s + 12u64) ?? 0u32).to_u64()
+        let raw_sz = (rd_u32_le(b, s + 16u64) ?? 0u32).to_u64()
+        let raw_ptr = (rd_u32_le(b, s + 20u64) ?? 0u32).to_u64()
+        let span = if v_sz > raw_sz { v_sz } else { raw_sz }
+        if rva >= v_addr && rva < v_addr + span {
+            let delta = rva - v_addr
+            if delta < raw_sz && raw_ptr + delta < b.len() {
+                return .Some(raw_ptr + delta)
+            }
+        }
+    }
+    .None
+}
+
+/// Inspects a PE32 / PE32+ executable or DLL.
+fn inspect_pe(b: [u8], path: str, sha: str) -> BinInfo {
+    let imports: Vec<str> = []
+    let warnings: Vec<str> = []
+    let has_rwx = false
+    let pe_off = (rd_u32_le(b, 0x3cu64) ?? 0u32).to_u64()
+    if pe_off + 24u64 > b.len()
+        || b[pe_off] != 80u8 || b[pe_off + 1u64] != 69u8
+        || b[pe_off + 2u64] != 0u8 || b[pe_off + 3u64] != 0u8 {
+        return BinInfo {
+            path: path.clone(), format: "unknown", arch: "unknown", sha256: sha.clone(), size_bytes: b.len(),
+            imports: [], exports: [], rpaths: [], interp: "", min_glibc: "", isa_note: "",
+            has_rwx: false, has_adhoc_sig: false, is_signed: false, wasm_import_count: 0u64,
+            wasm_max_pages: .None, warnings: ["invalid PE signature"],
+        }
+    }
+    let machine = rd_u16_le(b, pe_off + 4u64) ?? 0u16
+    let arch = match machine {
+        0x8664u16 => "x86_64"
+        0xaa64u16 => "arm64"
+        0x014cu16 => "x86"
+        _ => "pe($machine)"
+    }
+    let nsec = (rd_u16_le(b, pe_off + 6u64) ?? 0u16).to_u64()
+    let opt_sz = (rd_u16_le(b, pe_off + 20u64) ?? 0u16).to_u64()
+    let opt_off = pe_off + 24u64
+    let sec_off = opt_off + opt_sz
+    let nsec_lim = if nsec < 256u64 { nsec } else { 256u64 }
+    let is_signed = false
+
+    // Section RWX check (IMAGE_SCN_MEM_EXECUTE=0x20000000 | IMAGE_SCN_MEM_WRITE=0x80000000)
+    for i in 0..nsec_lim {
+        let s = sec_off + i * 40u64
+        if s + 40u64 > b.len() { break }
+        let chars = rd_u32_le(b, s + 36u64) ?? 0u32
+        if (chars & 0xa0000000u32) == 0xa0000000u32 {
+            has_rwx = true
+            let sname = rd_cstr(b, s, 8u64)
+            warnings.push("PE section '$sname' is writable+executable (RWX)")
+        }
+    }
+
+    // Parse DataDirectory[1] (Import Table) and DataDirectory[4] (Security/Authenticode)
+    if opt_off + 2u64 <= b.len() {
+        let magic = rd_u16_le(b, opt_off) ?? 0u16
+        let dd_off = if magic == 0x20bu16 { opt_off + 112u64 } else if magic == 0x10bu16 { opt_off + 96u64 } else { 0u64 }
+        if dd_off > 0u64 && dd_off + 40u64 <= sec_off {
+            let imp_rva = (rd_u32_le(b, dd_off + 8u64) ?? 0u32).to_u64()
+            let sec_dir_off = (rd_u32_le(b, dd_off + 32u64) ?? 0u32).to_u64()
+            let sec_dir_sz = (rd_u32_le(b, dd_off + 36u64) ?? 0u32).to_u64()
+            if sec_dir_off > 0u64 && sec_dir_sz > 0u64 {
+                is_signed = true
+            }
+            if imp_rva > 0u64 {
+                match pe_rva_to_off(b, sec_off, nsec_lim, imp_rva) {
+                    .Some(mut_off) => {
+                        for di in 0..MAX_BIN_ENTRIES {
+                            let d = mut_off + di * 20u64
+                            if d + 20u64 > b.len() { break }
+                            let name_rva = (rd_u32_le(b, d + 12u64) ?? 0u32).to_u64()
+                            if name_rva == 0u64 { break }
+                            match pe_rva_to_off(b, sec_off, nsec_lim, name_rva) {
+                                .Some(noff) => push_unique(mut imports, rd_cstr(b, noff, 256u64))
+                                .None => {}
+                            }
+                        }
+                    }
+                    .None => {}
+                }
+            }
+        }
+    }
+
+    BinInfo {
+        path: path.clone()
+        format: if opt_off + 2u64 <= b.len() && (rd_u16_le(b, opt_off) ?? 0u16) == 0x20bu16 { "pe32+" } else { "pe32" }
+        arch: arch
+        sha256: sha.clone()
+        size_bytes: b.len()
+        imports: imports
+        exports: []
+        rpaths: []
+        interp: ""
+        min_glibc: ""
+        isa_note: ""
+        has_rwx: has_rwx
+        has_adhoc_sig: false
+        is_signed: is_signed
+        wasm_import_count: 0u64
+        wasm_max_pages: .None
+        warnings: warnings
+    }
+}
+
+/// Inspects a WebAssembly v1 module: extracts host imports, exports, and linear memory limits.
+fn inspect_wasm(b: [u8], path: str, sha: str) -> BinInfo {
+    let imports: Vec<str> = []
+    let exports: Vec<str> = []
+    let warnings: Vec<str> = []
+    let wasm_max_pages: Option<u64> = .None
+    let pos: u64 = 8u64
+    let secs: u64 = 0u64
+    while (pos < b.len() && secs < 256u64) {
+        secs += 1u64
+        let sec_id = b[pos]
+        let (sec_len, p_data) = rd_uleb128(b, pos + 1u64) ?? {
+            warnings.push("truncated WASM section length")
+            break
+        }
+        if sec_len > b.len() || p_data > b.len() - sec_len {
+            warnings.push("truncated WASM section body")
+            break
+        }
+        let sec_end = p_data + sec_len
+        if sec_id == 2u8 { // Import section
+            match rd_uleb128(b, p_data) {
+                .Some((cnt, start_p)) => {
+                    let lim = if cnt < MAX_BIN_ENTRIES { cnt } else { MAX_BIN_ENTRIES }
+                    let cur: u64 = start_p
+                    for _ in 0..lim {
+                        let (mlen, mp) = rd_uleb128(b, cur) ?? break
+                        if mlen > sec_end || mp > sec_end - mlen { break }
+                        let mod_name = std.text.from_utf8_lossy(b[mp..mp + mlen])
+                        let (flen, fp) = rd_uleb128(b, mp + mlen) ?? break
+                        if flen > sec_end || fp > sec_end - flen { break }
+                        let fld_name = std.text.from_utf8_lossy(b[fp..fp + flen])
+                        imports.push("$mod_name.$fld_name")
+                        let kp = fp + flen
+                        if kp >= sec_end { break }
+                        let kind = b[kp]
+                        let np = kp + 1u64
+                        match kind {
+                            0u8 => { // func typeidx
+                                let (_, next_p) = rd_uleb128(b, np) ?? break
+                                cur = next_p
+                            }
+                            1u8 => { // table: elemtype + limits
+                                if np + 1u64 > sec_end { break }
+                                let (flags, lp) = rd_uleb128(b, np + 1u64) ?? break
+                                let (_, lp2) = rd_uleb128(b, lp) ?? break
+                                if (flags & 1u64) != 0u64 {
+                                    let (_, lp3) = rd_uleb128(b, lp2) ?? break
+                                    cur = lp3
+                                } else {
+                                    cur = lp2
+                                }
+                            }
+                            2u8 => { // memory: limits
+                                let (flags, lp) = rd_uleb128(b, np) ?? break
+                                let (_, lp2) = rd_uleb128(b, lp) ?? break
+                                if (flags & 1u64) != 0u64 {
+                                    let (_, lp3) = rd_uleb128(b, lp2) ?? break
+                                    cur = lp3
+                                } else {
+                                    cur = lp2
+                                }
+                            }
+                            3u8 => { // global: valtype + mut
+                                if np + 2u64 > sec_end { break }
+                                cur = np + 2u64
+                            }
+                            _ => break
+                        }
+                    }
+                }
+                .None => warnings.push("invalid WASM import count")
+            }
+        } else if sec_id == 5u8 { // Memory section
+            match rd_uleb128(b, p_data) {
+                .Some((cnt, mp)) => {
+                    if cnt > 0u64 {
+                        match rd_uleb128(b, mp) {
+                            .Some((flags, lp)) => {
+                                match rd_uleb128(b, lp) {
+                                    .Some((_min_p, lp2)) => {
+                                        if (flags & 1u64) != 0u64 {
+                                            match rd_uleb128(b, lp2) {
+                                                .Some((max_p, _)) => wasm_max_pages = .Some(max_p)
+                                                .None => {}
+                                            }
+                                        }
+                                    }
+                                    .None => {}
+                                }
+                            }
+                            .None => {}
+                        }
+                    }
+                }
+                .None => {}
+            }
+        } else if sec_id == 7u8 { // Export section
+            match rd_uleb128(b, p_data) {
+                .Some((cnt, start_p)) => {
+                    let lim = if cnt < MAX_BIN_ENTRIES { cnt } else { MAX_BIN_ENTRIES }
+                    let cur: u64 = start_p
+                    for _ in 0..lim {
+                        let (nlen, np) = rd_uleb128(b, cur) ?? break
+                        if nlen > sec_end || np > sec_end - nlen { break }
+                        let exp_name = std.text.from_utf8_lossy(b[np..np + nlen])
+                        exports.push(exp_name)
+                        let kp = np + nlen
+                        if kp >= sec_end { break }
+                        let (_, next_p) = rd_uleb128(b, kp + 1u64) ?? break
+                        cur = next_p
+                    }
+                }
+                .None => warnings.push("invalid WASM export count")
+            }
+        }
+        pos = sec_end
+    }
+    let icount = imports.len()
+    BinInfo {
+        path: path.clone()
+        format: "wasm32"
+        arch: "wasm32"
+        sha256: sha.clone()
+        size_bytes: b.len()
+        imports: imports
+        exports: exports
+        rpaths: []
+        interp: ""
+        min_glibc: ""
+        isa_note: ""
+        has_rwx: false
+        has_adhoc_sig: false
+        is_signed: false
+        wasm_import_count: icount
+        wasm_max_pages: wasm_max_pages
+        warnings: warnings
+    }
+}
+
+/// Auto-detects format by magic bytes and inspects a binary safely (zero panics).
+pub fn inspect_binary(bytes: [u8], path: str) -> BinInfo {
+    let sha = sha256_hex(bytes)
+    if bytes.len() >= 64u64
+        && bytes[0] == 0x7fu8 && bytes[1] == 69u8 && bytes[2] == 76u8 && bytes[3] == 70u8
+        && bytes[4] == 2u8 {
+        return inspect_elf64(bytes, path, sha)
+    }
+    if bytes.len() >= 32u64 {
+        if bytes[0] == 0xcfu8 && bytes[1] == 0xfau8 && bytes[2] == 0xedu8 && bytes[3] == 0xfeu8 {
+            return inspect_macho64(bytes, path, sha, true)
+        }
+        if bytes[0] == 0xfeu8 && bytes[1] == 0xedu8 && bytes[2] == 0xfau8 && bytes[3] == 0xcfu8 {
+            return inspect_macho64(bytes, path, sha, false)
+        }
+    }
+    if bytes.len() >= 64u64 && bytes[0] == 77u8 && bytes[1] == 90u8 { // MZ
+        return inspect_pe(bytes, path, sha)
+    }
+    if bytes.len() >= 8u64
+        && bytes[0] == 0u8 && bytes[1] == 97u8 && bytes[2] == 115u8 && bytes[3] == 109u8
+        && bytes[4] == 1u8 && bytes[5] == 0u8 && bytes[6] == 0u8 && bytes[7] == 0u8 {
+        return inspect_wasm(bytes, path, sha)
+    }
+    BinInfo {
+        path: path.clone()
+        format: "raw"
+        arch: "unknown"
+        sha256: sha.clone()
+        size_bytes: bytes.len()
+        imports: []
+        exports: []
+        rpaths: []
+        interp: ""
+        min_glibc: ""
+        isa_note: ""
+        has_rwx: false
+        has_adhoc_sig: false
+        is_signed: false
+        wasm_import_count: 0u64
+        wasm_max_pages: .None
+        warnings: []
+    }
+}

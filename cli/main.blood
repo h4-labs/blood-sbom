@@ -1,0 +1,385 @@
+// blood-sbom CLI: minimal host capability ceiling (caps: [.Fs, .Stdio, .Env]).
+// .Env is used solely for std.os.args(). Zero .Net, zero .Process, zero allow_ffi.
+
+fn write_stdout(s: str) needs { std.sys.Stdio } {
+    let bs = std.bytes.of_str(s)
+    let _ = try { std.sys.Stdio.write_out(bs.view_of())? } catch { _ => {} }
+}
+
+fn write_output(s: str, out_path: str) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    if out_path.len() == 0u64 {
+        write_stdout(s)
+        if !s.ends_with("\n") { write_stdout("\n") }
+        return true
+    }
+    let bs = std.bytes.of_str(s)
+    try {
+        std.sys.Fs.write(out_path.clone(), bs)?
+        true
+    } catch {
+        _ => {
+            std.sys.Stdio.eprintln("blood-sbom: failed to write $out_path")
+            false
+        }
+    }
+}
+
+fn scan_target(
+    target_path: str,
+    advisories_path: str,
+    scan_sources: bool,
+    max_src_files: u64,
+) -> Result<ScanReport, str> needs { std.sys.Fs } {
+    let name = basename(target_path.clone())
+    let bundle = empty_bundle(name)
+
+    if advisories_path.len() > 0u64 {
+        let adv_txt = try { std.sys.Fs.read_text(advisories_path.clone())? } catch {
+            _ => return .Err("failed to read advisories file: $advisories_path")
+        }
+        match parse_advisories_json(adv_txt) {
+            .Ok(advs) => bundle.advisories = advs
+            .Err(e) => return .Err("advisories parse error: $e")
+        }
+    }
+
+    if !is_dir(target_path.clone()) {
+        // Single-file mode (binary, package.lock, thorn.lock, package.blood, workspace.blood, .blood)
+        let bytes = try { std.sys.Fs.read(target_path.clone())? } catch {
+            _ => return .Err("cannot read path: $target_path")
+        }
+        let bname = basename(target_path.clone())
+        bundle.files_scanned = 1u64
+        bundle.bytes_scanned = bytes.len()
+        if bname.ends_with(".wasm") || bname.ends_with(".so") || bname.ends_with(".dylib") || bname.ends_with(".dll") || bname.ends_with(".exe")
+            || (bytes.len() >= 4u64 && bytes[0] == 0x7fu8 && bytes[1] == 69u8 && bytes[2] == 76u8 && bytes[3] == 70u8)
+            || (bytes.len() >= 4u64 && bytes[0] == 0u8 && bytes[1] == 97u8 && bytes[2] == 115u8 && bytes[3] == 109u8)
+            || (bytes.len() >= 2u64 && bytes[0] == 77u8 && bytes[1] == 90u8) {
+            bundle.binaries.push(inspect_binary(bytes.view_of(), bname))
+        } else {
+            let txt = std.text.from_utf8_lossy(bytes.view_of())
+            if bname == "package.lock" {
+                bundle.locked_deps = parse_package_lock(txt)
+            } else if bname == "thorn.lock" {
+                match parse_thorn_lock(txt, bname) {
+                    .Ok(tl) => bundle.thorn_locks.push(tl)
+                    .Err(e) => return .Err(e)
+                }
+            } else if bname == "workspace.blood" {
+                match parse_workspace_manifest(txt, bname) {
+                    .Some(ws) => {
+                        bundle.toolchain = ws.toolchain.clone()
+                        bundle.workspace = .Some(ws)
+                    }
+                    .None => return .Err("failed to parse workspace.blood")
+                }
+            } else if bname == "package.blood" {
+                match parse_package_manifest(txt, bname) {
+                    .Some(pm) => {
+                        bundle.root_name = pm.name.clone()
+                        if pm.version.len() > 0u64 { bundle.root_version = pm.version.clone() }
+                        if pm.toolchain.len() > 0u64 { bundle.toolchain = pm.toolchain.clone() }
+                        bundle.packages.push(pm)
+                    }
+                    .None => return .Err("failed to parse package.blood")
+                }
+            } else if bname.ends_with(".blood") {
+                bundle.unaudited_hits = scan_blood_source(txt, bname)
+            }
+        }
+        return .Ok(analyze_bundle(bundle))
+    }
+
+    let (entries, walk_warns) = walk_repo(target_path)
+    bundle.parse_warnings = walk_warns
+    let src_count: u64 = 0u64
+    for e in entries {
+        let full = e.0.clone()
+        let rel = e.1.clone()
+        let fname = basename(rel.clone())
+        if fname == "workspace.blood" {
+            let txt = try { std.sys.Fs.read_text(full)? } catch { _ => continue }
+            bundle.files_scanned += 1u64
+            bundle.bytes_scanned += txt.len()
+            match parse_workspace_manifest(txt, rel) {
+                .Some(ws) => {
+                    // Prefer root workspace.blood
+                    if bundle.workspace.is_none() || !ws.path.contains("/") {
+                        if ws.toolchain.len() > 0u64 { bundle.toolchain = ws.toolchain.clone() }
+                        bundle.workspace = .Some(ws)
+                    }
+                }
+                .None => bundle.parse_warnings.push("failed to parse $fname")
+            }
+        } else if fname == "package.blood" {
+            let txt = try { std.sys.Fs.read_text(full)? } catch { _ => continue }
+            bundle.files_scanned += 1u64
+            bundle.bytes_scanned += txt.len()
+            match parse_package_manifest(txt, rel.clone()) {
+                .Some(pm) => {
+                    if rel == "package.blood" {
+                        bundle.root_name = pm.name.clone()
+                        if pm.version.len() > 0u64 { bundle.root_version = pm.version.clone() }
+                        if pm.toolchain.len() > 0u64 && bundle.toolchain.len() == 0u64 {
+                            bundle.toolchain = pm.toolchain.clone()
+                        }
+                    } else if bundle.root_version == "0.0.0" && pm.version.len() > 0u64 {
+                        bundle.root_version = pm.version.clone()
+                    }
+                    bundle.packages.push(pm)
+                }
+                .None => bundle.parse_warnings.push("failed to parse $rel")
+            }
+        } else if fname == "package.lock" {
+            let txt = try { std.sys.Fs.read_text(full)? } catch { _ => continue }
+            bundle.files_scanned += 1u64
+            bundle.bytes_scanned += txt.len()
+            let lds = parse_package_lock(txt)
+            for ld in lds { bundle.locked_deps.push(ld.clone()) }
+        } else if fname == "thorn.lock" {
+            let txt = try { std.sys.Fs.read_text(full)? } catch { _ => continue }
+            bundle.files_scanned += 1u64
+            bundle.bytes_scanned += txt.len()
+            match parse_thorn_lock(txt, rel) {
+                .Ok(tl) => bundle.thorn_locks.push(tl)
+                .Err(err) => bundle.parse_warnings.push(err)
+            }
+        } else if fname.ends_with(".wasm") || fname.ends_with(".so") || fname.ends_with(".dylib") || fname.ends_with(".dll") || fname.ends_with(".exe") {
+            let bs = try { std.sys.Fs.read(full)? } catch { _ => continue }
+            bundle.files_scanned += 1u64
+            bundle.bytes_scanned += bs.len()
+            bundle.binaries.push(inspect_binary(bs.view_of(), rel))
+        } else if scan_sources && fname.ends_with(".blood") && src_count < max_src_files {
+            let txt = try { std.sys.Fs.read_text(full)? } catch { _ => continue }
+            src_count += 1u64
+            bundle.files_scanned += 1u64
+            bundle.bytes_scanned += txt.len()
+            let hits = scan_blood_source(txt, rel)
+            for h in hits {
+                if bundle.unaudited_hits.len() < 4096u64 {
+                    bundle.unaudited_hits.push(h.clone())
+                }
+            }
+        }
+    }
+    if (bundle.root_name == "." || bundle.root_name.len() == 0u64) && bundle.packages.len() > 0u64 {
+        bundle.root_name = bundle.packages[0].name.clone()
+    }
+    .Ok(analyze_bundle(bundle))
+}
+
+fn print_usage() needs { std.sys.Stdio } {
+    let msg = """
+blood-sbom 0.1.0 - Supply-chain SBOM, OpenVEX, capability lineage & binary auditor for Blood
+
+Usage:
+  blood-sbom scan [PATH] [options]        Scan a repo directory or single file (default PATH=.)
+  blood-sbom vex [PATH] --advisories F    Emit OpenVEX v0.2.0 correlated against advisories JSON
+  blood-sbom graph [PATH] [--format FMT]  Emit capability graph (mermaid or dot)
+  blood-sbom bin <FILE> [--pretty]        Inspect ELF64, Mach-O 64, PE32/PE32+, or WebAssembly binary
+  blood-sbom diff <BASE.json> <HEAD.json> Compare two saved JSON snapshots for privilege creep
+  blood-sbom gate [PATH] [policy flags]   Exit non-zero if policy gate fails
+  blood-sbom version                      Print version
+
+Options:
+  --format FMT              cdx|spdx|vex|sarif|json|md|mermaid|dot (default: cdx for scan, md for diff)
+  --output, -o FILE         Write output to FILE instead of stdout
+  --advisories FILE         Path to blood-advisories.json (or extended advisory JSON)
+  --pretty                  Pretty-print JSON output
+  --no-source-scan          Skip scanning .blood source files (manifests/lockfiles/binaries only)
+  --fail-on SEV             Gate: info|low|medium|high|critical
+  --deny-unaudited-tls      Gate: fail if non-test deps/code use unaudited Blood TLS
+  --deny-unaudited-crypto   Gate: fail if non-test deps/code use unaudited Blood crypto
+  --deny-ffi                Gate: fail if non-test deps declare/grant FFI
+  --deny-wasm-imports       Gate: fail if any .wasm binary declares host imports
+  --max-new-caps N          Diff gate: fail if net_new_caps_count > N
+
+Trust boundary: caps = [.Fs, .Stdio, .Env] (.Env solely for argv). Zero .Net, .Process, or FFI.
+"""
+    write_stdout(msg)
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() == 0u64 {
+        print_usage()
+        return 0u8
+    }
+    let cmd = args[0].clone()
+    if cmd == "-h" || cmd == "--help" || cmd == "help" {
+        print_usage()
+        return 0u8
+    }
+    if cmd == "version" || cmd == "--version" || cmd == "-V" {
+        write_stdout("blood-sbom ${VERSION}\n")
+        return 0u8
+    }
+
+    let fmt = if cmd == "vex" { "vex" }
+        else if cmd == "graph" { "mermaid" }
+        else if cmd == "diff" { "md" }
+        else if cmd == "bin" { "json" }
+        else { "cdx" }
+    let out_path = ""
+    let adv_path = ""
+    let pretty = false
+    let scan_sources = true
+    let fail_on: Option<Severity> = .None
+    let deny_tls = false
+    let deny_crypto = false
+    let deny_ffi = false
+    let deny_wasm = false
+    let max_new_caps: Option<u64> = .None
+    let positionals: Vec<str> = []
+
+    let i: u64 = 1u64
+    while (i < args.len()) {
+        let a = args[i].clone()
+        match a {
+            "--format" => {
+                if i + 1u64 >= args.len() { std.sys.Stdio.eprintln("blood-sbom: --format requires a value"); return 2u8 }
+                fmt = args[i + 1u64].clone()
+                i += 2u64
+            }
+            "--output" => {
+                if i + 1u64 >= args.len() { std.sys.Stdio.eprintln("blood-sbom: --output requires a value"); return 2u8 }
+                out_path = args[i + 1u64].clone()
+                i += 2u64
+            }
+            "-o" => {
+                if i + 1u64 >= args.len() { std.sys.Stdio.eprintln("blood-sbom: -o requires a value"); return 2u8 }
+                out_path = args[i + 1u64].clone()
+                i += 2u64
+            }
+            "--advisories" => {
+                if i + 1u64 >= args.len() { std.sys.Stdio.eprintln("blood-sbom: --advisories requires a value"); return 2u8 }
+                adv_path = args[i + 1u64].clone()
+                i += 2u64
+            }
+            "--pretty" => { pretty = true; i += 1u64 }
+            "--no-source-scan" => { scan_sources = false; i += 1u64 }
+            "--fail-on" => {
+                if i + 1u64 >= args.len() { std.sys.Stdio.eprintln("blood-sbom: --fail-on requires a value"); return 2u8 }
+                match parse_severity(args[i + 1u64].clone()) {
+                    .Some(sv) => fail_on = .Some(sv)
+                    .None => { std.sys.Stdio.eprintln("blood-sbom: invalid severity '${args[i + 1u64]}'"); return 2u8 }
+                }
+                i += 2u64
+            }
+            "--deny-unaudited-tls" => { deny_tls = true; i += 1u64 }
+            "--deny-unaudited-crypto" => { deny_crypto = true; i += 1u64 }
+            "--deny-ffi" => { deny_ffi = true; i += 1u64 }
+            "--deny-wasm-imports" => { deny_wasm = true; i += 1u64 }
+            "--max-new-caps" => {
+                if i + 1u64 >= args.len() { std.sys.Stdio.eprintln("blood-sbom: --max-new-caps requires a number"); return 2u8 }
+                match (try { std.num.parse_u64(args[i + 1u64].clone())? } catch { _ => return 2u8 }) {
+                    n => max_new_caps = .Some(n)
+                }
+                i += 2u64
+            }
+            _ => {
+                if a.starts_with("-") {
+                    std.sys.Stdio.eprintln("blood-sbom: unknown flag '$a'")
+                    return 2u8
+                }
+                positionals.push(a)
+                i += 1u64
+            }
+        }
+    }
+
+    if cmd == "diff" {
+        if positionals.len() < 2u64 {
+            std.sys.Stdio.eprintln("blood-sbom: diff requires <BASE.json> <HEAD.json>")
+            return 2u8
+        }
+        let base_txt = try { std.sys.Fs.read_text(positionals[0].clone())? } catch {
+            _ => { std.sys.Stdio.eprintln("blood-sbom: cannot read ${positionals[0]}"); return 1u8 }
+        }
+        let head_txt = try { std.sys.Fs.read_text(positionals[1].clone())? } catch {
+            _ => { std.sys.Stdio.eprintln("blood-sbom: cannot read ${positionals[1]}"); return 1u8 }
+        }
+        let base_rep = match parse_snapshot_json(base_txt) {
+            .Ok(r) => r
+            .Err(e) => { std.sys.Stdio.eprintln("blood-sbom: bad base snapshot: $e"); return 1u8 }
+        }
+        let head_rep = match parse_snapshot_json(head_txt) {
+            .Ok(r) => r
+            .Err(e) => { std.sys.Stdio.eprintln("blood-sbom: bad head snapshot: $e"); return 1u8 }
+        }
+        let diff = diff_reports(base_rep, head_rep)
+        let rendered = if fmt == "json" {
+            emit_diff_json(diff.clone(), pretty)
+        } else {
+            emit_diff_markdown(diff.clone())
+        }
+        if !write_output(rendered, out_path) { return 1u8 }
+        match max_new_caps {
+            .Some(limit) => {
+                if diff.net_new_caps_count > limit {
+                    std.sys.Stdio.eprintln("blood-sbom gate failed: net_new_caps_count=${diff.net_new_caps_count} > max=$limit")
+                    return 3u8
+                }
+            }
+            .None => {}
+        }
+        if deny_ffi && diff.new_ffi.len() > 0u64 {
+            std.sys.Stdio.eprintln("blood-sbom gate failed: new FFI exposure detected")
+            return 3u8
+        }
+        if deny_tls && diff.new_unaudited.len() > 0u64 {
+            std.sys.Stdio.eprintln("blood-sbom gate failed: new unaudited crypto/TLS exposure detected")
+            return 3u8
+        }
+        return 0u8
+    }
+
+    if cmd == "bin" {
+        if positionals.len() == 0u64 {
+            std.sys.Stdio.eprintln("blood-sbom: bin requires <FILE>")
+            return 2u8
+        }
+        let target = positionals[0].clone()
+        let rep = match scan_target(target, adv_path, false, 0u64) {
+            .Ok(r) => r
+            .Err(e) => { std.sys.Stdio.eprintln("blood-sbom: $e"); return 1u8 }
+        }
+        let rendered = match render_report(rep.clone(), fmt, pretty) {
+            .Ok(s) => s
+            .Err(e) => { std.sys.Stdio.eprintln("blood-sbom: $e"); return 2u8 }
+        }
+        if !write_output(rendered, out_path) { return 1u8 }
+        let reasons = evaluate_gate(rep, fail_on, deny_tls, deny_crypto, deny_ffi, deny_wasm)
+        if reasons.len() > 0u64 {
+            for r in reasons { std.sys.Stdio.eprintln("blood-sbom gate failed: $r") }
+            return 3u8
+        }
+        return 0u8
+    }
+
+    if cmd == "scan" || cmd == "vex" || cmd == "graph" || cmd == "gate" {
+        let target = if positionals.len() > 0u64 { positionals[0].clone() } else { "." }
+        let rep = match scan_target(target, adv_path, scan_sources, 2048u64) {
+            .Ok(r) => r
+            .Err(e) => { std.sys.Stdio.eprintln("blood-sbom: $e"); return 1u8 }
+        }
+        if cmd != "gate" || out_path.len() > 0u64 {
+            let rendered = match render_report(rep.clone(), fmt, pretty) {
+                .Ok(s) => s
+                .Err(e) => { std.sys.Stdio.eprintln("blood-sbom: $e"); return 2u8 }
+            }
+            if !write_output(rendered, out_path) { return 1u8 }
+        } else {
+            write_stdout(emit_markdown_summary(rep.clone()))
+        }
+        let reasons = evaluate_gate(rep, fail_on, deny_tls, deny_crypto, deny_ffi, deny_wasm)
+        if reasons.len() > 0u64 {
+            for r in reasons { std.sys.Stdio.eprintln("blood-sbom gate failed: $r") }
+            return 3u8
+        }
+        return 0u8
+    }
+
+    std.sys.Stdio.eprintln("blood-sbom: unknown command '$cmd'")
+    2u8
+}

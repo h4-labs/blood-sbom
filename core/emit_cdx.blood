@@ -1,0 +1,231 @@
+// Deterministic CycloneDX 1.6 JSON emitter (caps: []).
+
+fn push_prop(mut out: std.bytes.Bytes, name: str, val: str, comma: bool) {
+    if comma { out.push_byte(44u8) }
+    out.push_byte(123u8)
+    push_kv_str(mut out, "name", name, false)
+    push_kv_str(mut out, "value", val, true)
+    out.push_byte(125u8)
+}
+
+fn format_uuid_from_sha(sha: str) -> str {
+    if sha.len() < 32u64 {
+        return "urn:uuid:00000000-0000-4000-8000-000000000000"
+    }
+    let a = sha[0..8].clone()
+    let b = sha[8..12].clone()
+    let c = sha[13..16].clone()
+    let d = sha[17..20].clone()
+    let e = sha[20..32].clone()
+    "urn:uuid:$a-$b-5$c-8$d-$e"
+}
+
+fn emit_hash_entry(mut out: std.bytes.Bytes, raw_hash: str) {
+    let (alg, val) = if raw_hash.starts_with("blake3:") {
+        ("BLAKE3", raw_hash[7..raw_hash.len()].clone())
+    } else if raw_hash.starts_with("sha256:") {
+        ("SHA-256", raw_hash[7..raw_hash.len()].clone())
+    } else if raw_hash.len() == 64u64 {
+        ("SHA-256", raw_hash.clone())
+    } else {
+        ("OTHER", raw_hash.clone())
+    }
+    out.push_str("[{")
+    push_kv_str(mut out, "alg", alg, false)
+    push_kv_str(mut out, "content", val, true)
+    out.push_str("}]")
+}
+
+pub fn emit_cyclonedx(report: ScanReport, pretty: bool) -> str {
+    let out = std.bytes.Bytes.new()
+    let seed = "${report.root_name}@${report.root_version}:${report.toolchain}:${report.nodes.len()}:${report.thorn_packages.len()}:${report.binaries.len()}"
+    let serial = format_uuid_from_sha(sha256_str_hex(seed))
+    let root_ref = "app:${safe_id(report.root_name)}"
+
+    out.push_byte(123u8)
+    push_kv_str(mut out, "bomFormat", "CycloneDX", false)
+    push_kv_str(mut out, "specVersion", "1.6", true)
+    push_kv_str(mut out, "serialNumber", serial, true)
+    push_kv_u64(mut out, "version", 1u64, true)
+
+    // metadata
+    push_kv_key(mut out, "metadata", true)
+    out.push_byte(123u8)
+    push_kv_key(mut out, "tools", false)
+    out.push_str("{\"components\":[{")
+    push_kv_str(mut out, "type", "application", false)
+    push_kv_str(mut out, "name", "blood-sbom", true)
+    push_kv_str(mut out, "version", "0.1.0", true)
+    out.push_str("}]}")
+
+    push_kv_key(mut out, "component", true)
+    out.push_byte(123u8)
+    push_kv_str(mut out, "type", "application", false)
+    push_kv_str(mut out, "bom-ref", root_ref.clone(), true)
+    push_kv_str(mut out, "name", report.root_name.clone(), true)
+    push_kv_str(mut out, "version", report.root_version.clone(), true)
+    push_kv_key(mut out, "properties", true)
+    out.push_byte(91u8)
+    push_prop(mut out, "blood:toolchain", if report.toolchain.len() > 0u64 { report.toolchain.clone() } else { "unpinned" }, false)
+    push_prop(mut out, "blood:effective_caps", cap_summary(report.total_effective_caps), true)
+    push_prop(mut out, "blood:has_cycles", if report.has_cycles { "true" } else { "false" }, true)
+    out.push_byte(93u8)
+    out.push_byte(125u8)
+    out.push_byte(125u8)
+
+    // components
+    push_kv_key(mut out, "components", true)
+    out.push_byte(91u8)
+    let first_comp = true
+    for node in report.nodes {
+        if !first_comp { out.push_byte(44u8) }
+        first_comp = false
+        let bref = "pkg:${safe_id(node.name)}"
+        out.push_byte(123u8)
+        push_kv_str(mut out, "type", "library", false)
+        push_kv_str(mut out, "bom-ref", bref, true)
+        push_kv_str(mut out, "name", node.name.clone(), true)
+        push_kv_str(mut out, "version", node.version.clone(), true)
+        push_kv_str(mut out, "purl", node.purl.clone(), true)
+        if node.test_only {
+            push_kv_str(mut out, "scope", "excluded", true)
+        } else {
+            push_kv_str(mut out, "scope", "required", true)
+        }
+        if node.hash.len() > 0u64 {
+            push_kv_key(mut out, "hashes", true)
+            emit_hash_entry(mut out, node.hash.clone())
+        }
+        push_kv_key(mut out, "properties", true)
+        out.push_byte(91u8)
+        push_prop(mut out, "blood:kind", node.kind.clone(), false)
+        push_prop(mut out, "blood:declared_caps", if node.declared_caps_known { cap_summary(node.declared_caps) } else { "undeclared" }, true)
+        push_prop(mut out, "blood:effective_caps", cap_summary(node.effective_caps), true)
+        push_prop(mut out, "blood:allow_ffi", if node.allow_ffi { "true" } else { "false" }, true)
+        push_prop(mut out, "blood:has_ffi", if node.has_ffi { "true" } else { "false" }, true)
+        push_prop(mut out, "blood:uses_unsafe", if node.uses_unsafe { "true" } else { "false" }, true)
+        push_prop(mut out, "blood:unaudited_crypto", if node.uses_unaudited_crypto { "true" } else { "false" }, true)
+        push_prop(mut out, "blood:unaudited_tls", if node.uses_unaudited_tls { "true" } else { "false" }, true)
+        if node.grant_chain.len() > 0u64 {
+            push_prop(mut out, "blood:grant_chain", node.grant_chain.clone(), true)
+        }
+        if node.commit.len() > 0u64 {
+            push_prop(mut out, "blood:commit", node.commit.clone(), true)
+        }
+        out.push_byte(93u8)
+        out.push_byte(125u8)
+    }
+    for tp in report.thorn_packages {
+        if !first_comp { out.push_byte(44u8) }
+        first_comp = false
+        let bref = "thorn:${safe_id(tp.name)}"
+        out.push_byte(123u8)
+        push_kv_str(mut out, "type", "application", false)
+        push_kv_str(mut out, "bom-ref", bref, true)
+        push_kv_str(mut out, "name", tp.name.clone(), true)
+        push_kv_str(mut out, "version", tp.version.clone(), true)
+        push_kv_str(mut out, "purl", "pkg:generic/thorn-${purl_escape(tp.name)}@${tp.version}", true)
+        push_kv_key(mut out, "properties", true)
+        out.push_byte(91u8)
+        push_prop(mut out, "blood:kind", "thorn-package", false)
+        push_prop(mut out, "thorn:recipe", tp.recipe.clone(), true)
+        push_prop(mut out, "thorn:revision", tp.revision.clone(), true)
+        push_prop(mut out, "thorn:bundle", tp.bundle.clone(), true)
+        out.push_byte(93u8)
+        out.push_byte(125u8)
+    }
+    for bi in report.binaries {
+        if !first_comp { out.push_byte(44u8) }
+        first_comp = false
+        let bref = "bin:${safe_id(bi.path)}"
+        out.push_byte(123u8)
+        push_kv_str(mut out, "type", "file", false)
+        push_kv_str(mut out, "bom-ref", bref, true)
+        push_kv_str(mut out, "name", bi.path.clone(), true)
+        if bi.sha256.len() == 64u64 {
+            push_kv_key(mut out, "hashes", true)
+            emit_hash_entry(mut out, bi.sha256.clone())
+        }
+        push_kv_key(mut out, "properties", true)
+        out.push_byte(91u8)
+        push_prop(mut out, "binary:format", bi.format.clone(), false)
+        push_prop(mut out, "binary:arch", bi.arch.clone(), true)
+        push_prop(mut out, "binary:rwx", if bi.has_rwx { "true" } else { "false" }, true)
+        push_prop(mut out, "binary:imports", std.text.join(bi.imports, ","), true)
+        if bi.format == "wasm32" {
+            push_prop(mut out, "wasm:import_count", "${bi.wasm_import_count}", true)
+        }
+        if bi.min_glibc.len() > 0u64 {
+            push_prop(mut out, "binary:min_glibc", bi.min_glibc.clone(), true)
+        }
+        out.push_byte(93u8)
+        out.push_byte(125u8)
+    }
+    out.push_byte(93u8)
+
+    // dependencies DAG
+    push_kv_key(mut out, "dependencies", true)
+    out.push_byte(91u8)
+    out.push_byte(123u8)
+    push_kv_str(mut out, "ref", root_ref, false)
+    push_kv_key(mut out, "dependsOn", true)
+    out.push_byte(91u8)
+    for i in 0..report.nodes.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        push_json_str(mut out, "pkg:${safe_id(report.nodes[i].name)}")
+    }
+    out.push_byte(93u8)
+    out.push_byte(125u8)
+    for node in report.nodes {
+        out.push_byte(44u8)
+        out.push_byte(123u8)
+        push_kv_str(mut out, "ref", "pkg:${safe_id(node.name)}", false)
+        push_kv_key(mut out, "dependsOn", true)
+        out.push_byte(91u8)
+        for j in 0..node.deps.len() {
+            if j > 0u64 { out.push_byte(44u8) }
+            push_json_str(mut out, "pkg:${safe_id(node.deps[j])}")
+        }
+        out.push_byte(93u8)
+        out.push_byte(125u8)
+    }
+    out.push_byte(93u8)
+
+    // vulnerabilities (from VEX evaluations)
+    if report.vex.len() > 0u64 {
+        push_kv_key(mut out, "vulnerabilities", true)
+        out.push_byte(91u8)
+        for i in 0..report.vex.len() {
+            if i > 0u64 { out.push_byte(44u8) }
+            let v = report.vex[i]
+            let state = match v.status {
+                "affected" => "exploitable"
+                "fixed" => "resolved"
+                "not_affected" => "not_affected"
+                _ => "in_triage"
+            }
+            out.push_byte(123u8)
+            push_kv_str(mut out, "id", v.advisory_id.clone(), false)
+            push_kv_str(mut out, "description", v.summary.clone(), true)
+            push_kv_key(mut out, "source", true)
+            out.push_byte(123u8)
+            push_kv_str(mut out, "name", v.source.clone(), false)
+            out.push_byte(125u8)
+            push_kv_key(mut out, "analysis", true)
+            out.push_byte(123u8)
+            push_kv_str(mut out, "state", state, false)
+            push_kv_str(mut out, "detail", v.impact_statement.clone(), true)
+            out.push_byte(125u8)
+            push_kv_key(mut out, "affects", true)
+            out.push_str("[{")
+            push_kv_str(mut out, "ref", v.product_ref.clone(), false)
+            out.push_str("}]")
+            out.push_byte(125u8)
+        }
+        out.push_byte(93u8)
+    }
+
+    out.push_byte(125u8)
+    let raw = std.text.from_utf8_lossy(out.view_of())
+    maybe_pretty(raw, pretty)
+}

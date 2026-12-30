@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>blood-sbom — Offline Supply-Chain & Binary Inspector</title>
+<style>
+  :root {
+    --bg: #0d1117; --panel: #161b22; --border: #30363d;
+    --fg: #e6edf3; --muted: #8b949e; --accent: #e5484d;
+    --ok: #3fb950; --warn: #d29922; --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--fg); }
+  header { padding: 20px 24px; border-bottom: 1px solid var(--border); display: flex; gap: 16px; align-items: center; flex-wrap: wrap; }
+  header h1 { margin: 0; font-size: 18px; letter-spacing: .2px; }
+  .badge { font-family: var(--mono); font-size: 11px; padding: 3px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--ok); }
+  main { max-width: 1100px; margin: 24px auto; padding: 0 20px; display: grid; gap: 16px; }
+  .drop { border: 2px dashed var(--border); border-radius: 10px; padding: 32px; text-align: center; background: var(--panel); cursor: pointer; }
+  .drop.active { border-color: var(--accent); }
+  .controls { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  select, button { background: var(--panel); color: var(--fg); border: 1px solid var(--border); border-radius: 6px; padding: 8px 12px; font-family: var(--mono); font-size: 13px; cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  pre { margin: 0; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 16px; overflow: auto; max-height: 62vh; font-family: var(--mono); font-size: 12px; line-height: 1.5; }
+  .status { font-family: var(--mono); font-size: 12px; color: var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <h1>blood-sbom</h1>
+  <span class="badge" id="wasm-badge">loading wasm…</span>
+  <span class="badge">0 host imports · 100% offline</span>
+</header>
+<main>
+  <div class="drop" id="drop">
+    <div><strong>Drop a file here</strong> or click to select</div>
+    <div class="status" style="margin-top:6px">Supports: <code>package.blood</code>, <code>workspace.blood</code>, <code>package.lock</code>, <code>thorn.lock</code>, <code>.blood</code>, <code>.wasm</code>, ELF64, Mach-O 64, PE32/PE32+</div>
+    <input type="file" id="file-input" hidden>
+  </div>
+  <div class="controls">
+    <label for="fmt" class="status">Format:</label>
+    <select id="fmt">
+      <option value="cdx">CycloneDX 1.6 (JSON)</option>
+      <option value="spdx">SPDX 3.0.1 (JSON-LD)</option>
+      <option value="vex">OpenVEX v0.2.0 (JSON)</option>
+      <option value="sarif">SARIF 2.1.0 (JSON)</option>
+      <option value="json">Snapshot (JSON)</option>
+      <option value="md">Markdown</option>
+      <option value="mermaid">Mermaid Graph</option>
+      <option value="dot">Graphviz DOT</option>
+    </select>
+    <button class="primary" id="download-btn" disabled>Download output</button>
+    <span class="status" id="status">Zero bytes leave your browser.</span>
+  </div>
+  <pre id="out">Load a file to inspect it locally with blood-sbom.wasm…</pre>
+</main>
+<script>
+(() => {
+  let wasm = null;
+  let lastBytes = null;
+  let lastName = "";
+  let lastText = "";
+  const enc = new TextEncoder();
+  const dec = new TextDecoder();
+
+  const badge = document.getElementById("wasm-badge");
+  const statusEl = document.getElementById("status");
+  const outEl = document.getElementById("out");
+  const fmtEl = document.getElementById("fmt");
+  const dropEl = document.getElementById("drop");
+  const fileInput = document.getElementById("file-input");
+  const dlBtn = document.getElementById("download-btn");
+
+  async function init() {
+    try {
+      const resp = await fetch("./blood-sbom.wasm");
+      const raw = await resp.arrayBuffer();
+      const mod = await WebAssembly.compile(raw);
+      const imps = WebAssembly.Module.imports(mod);
+      if (imps.length !== 0) throw new Error("expected 0 wasm imports, got " + imps.length);
+      const inst = await WebAssembly.instantiate(mod, {});
+      wasm = inst.exports;
+      if (typeof wasm.__wasm_call_ctors === "function") wasm.__wasm_call_ctors();
+      badge.textContent = "ready (" + (raw.byteLength / 1024).toFixed(1) + " KiB wasm)";
+    } catch (err) {
+      badge.textContent = "wasm error";
+      badge.style.color = "#f85149";
+      statusEl.textContent = String(err);
+    }
+  }
+
+  function runScan() {
+    if (!wasm || !lastBytes) return;
+    const fnameBytes = enc.encode(lastName);
+    const fmtBytes = enc.encode(fmtEl.value);
+    const inPtr = wasm.blood_alloc(Math.max(1, lastBytes.length), 16) >>> 0;
+    const fnPtr = wasm.blood_alloc(Math.max(1, fnameBytes.length), 16) >>> 0;
+    const fmPtr = wasm.blood_alloc(Math.max(1, fmtBytes.length), 16) >>> 0;
+    let outCap = Math.max(65536, lastBytes.length * 4);
+    let outPtr = wasm.blood_alloc(outCap, 16) >>> 0;
+    try {
+      new Uint8Array(wasm.memory.buffer, inPtr, lastBytes.length).set(lastBytes);
+      new Uint8Array(wasm.memory.buffer, fnPtr, fnameBytes.length).set(fnameBytes);
+      new Uint8Array(wasm.memory.buffer, fmPtr, fmtBytes.length).set(fmtBytes);
+      let written = wasm.bsbom_scan(inPtr, lastBytes.length, fnPtr, fnameBytes.length, fmPtr, fmtBytes.length, outPtr, outCap);
+      if (written < 0) {
+        const needed = -written;
+        wasm.blood_free(outPtr, outCap);
+        outCap = needed + 64;
+        outPtr = wasm.blood_alloc(outCap, 16) >>> 0;
+        written = wasm.bsbom_scan(inPtr, lastBytes.length, fnPtr, fnameBytes.length, fmPtr, fmtBytes.length, outPtr, outCap);
+      }
+      if (written < 0) throw new Error("scan output buffer exhausted");
+      const view = new Uint8Array(wasm.memory.buffer, outPtr, written);
+      lastText = dec.decode(view);
+      if (fmtEl.value !== "md" && fmtEl.value !== "mermaid" && fmtEl.value !== "dot") {
+        try { lastText = JSON.stringify(JSON.parse(lastText), null, 2); } catch {}
+      }
+      outEl.textContent = lastText;
+      statusEl.textContent = "Scanned " + lastName + " (" + lastBytes.length + " B) -> " + written + " B output locally.";
+      dlBtn.disabled = false;
+    } finally {
+      wasm.blood_free(inPtr, Math.max(1, lastBytes.length));
+      wasm.blood_free(fnPtr, Math.max(1, fnameBytes.length));
+      wasm.blood_free(fmPtr, Math.max(1, fmtBytes.length));
+      wasm.blood_free(outPtr, outCap);
+    }
+  }
+
+  async function handleFile(file) {
+    if (!file) return;
+    lastName = file.name;
+    lastBytes = new Uint8Array(await file.arrayBuffer());
+    runScan();
+  }
+
+  dropEl.addEventListener("click", () => fileInput.click());
+  dropEl.addEventListener("dragover", (e) => { e.preventDefault(); dropEl.classList.add("active"); });
+  dropEl.addEventListener("dragleave", () => dropEl.classList.remove("active"));
+  dropEl.addEventListener("drop", (e) => {
+    e.preventDefault(); dropEl.classList.remove("active");
+    if (e.dataTransfer.files[0]) handleFile(e.dataTransfer.files[0]);
+  });
+  fileInput.addEventListener("change", (e) => { if (e.target.files[0]) handleFile(e.target.files[0]); });
+  fmtEl.addEventListener("change", runScan);
+  dlBtn.addEventListener("click", () => {
+    const ext = fmtEl.value === "md" ? "md" : fmtEl.value === "mermaid" ? "mmd" : fmtEl.value === "dot" ? "dot" : "json";
+    const blob = new Blob([lastText], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = lastName + "." + fmtEl.value + "." + ext; a.click();
+    URL.revokeObjectURL(url);
+  });
+
+  init();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,690 @@
+// Transitive capability/FFI/unsafe/grant graph resolver & privilege-creep diff engine (caps: []).
+// Uses deterministic-keyed std.SecureMap (SipHash-1-3) for HashDoS resistance on untrusted names.
+
+fn has_str(xs: [str], target: str) -> bool {
+    for x in xs {
+        if x == target { return true }
+    }
+    false
+}
+
+fn push_unique_str(mut xs: Vec<str>, val: str) {
+    if val.len() == 0u64 { return }
+    if !has_str(xs.view_of(), val.clone()) {
+        xs.push(val.clone())
+    }
+}
+
+fn is_commit_sha(s: str) -> bool {
+    is_hex_len(s, 40u64) || is_hex_len(s, 64u64)
+}
+
+/// Resolves a ScanBundle into a complete deterministic ScanReport.
+pub fn analyze_bundle(bundle: ScanBundle) -> ScanReport {
+    let key = derive_sip_key("blood-sbom:capgraph:v1", bundle.root_name.clone())
+    let idx_map: std.SecureMap<str, u64> = std.SecureMap.with_key(key)
+    let nodes: Vec<EffectiveNode> = []
+    let findings: Vec<Finding> = []
+
+    let ws_grants: Vec<GrantRule> = match bundle.workspace.clone() {
+        .Some(ws) => ws.grants
+        .None => []
+    }
+    let toolchain = if bundle.toolchain.len() > 0u64 {
+        bundle.toolchain.clone()
+    } else {
+        match bundle.workspace.clone() {
+            .Some(ws) => ws.toolchain
+            .None => ""
+        }
+    }
+
+    // 1. Seed nodes from workspace package manifests
+    for pkg in bundle.packages {
+        if !idx_map.contains_str(pkg.name.clone()) {
+            let dep_names: Vec<str> = []
+            for d in pkg.deps { push_unique_str(mut dep_names, d.name) }
+            let eff_caps = if pkg.caps_declared { pkg.caps_mask } else { CAP_ALL }
+            let pos = nodes.len()
+            idx_map.insert(pkg.name.clone(), pos)
+            let pkg_purl = build_purl(pkg.name.clone(), "", pkg.version.clone(), "", pkg.manifest_path.clone())
+            nodes.push(EffectiveNode {
+                name: pkg.name.clone()
+                kind: "workspace-package"
+                version: if pkg.version.len() > 0u64 { pkg.version.clone() } else { "0.0.0" }
+                purl: pkg_purl
+                source_url: ""
+                commit: ""
+                hash: ""
+                path: pkg.manifest_path.clone()
+                declared_caps_known: pkg.caps_declared
+                declared_caps: pkg.caps_mask
+                effective_caps: eff_caps
+                allow_ffi: false
+                has_ffi: pkg.has_ffi
+                uses_unsafe: false
+                test_only: false
+                unpinned: false
+                uses_unaudited_crypto: false
+                uses_unaudited_tls: false
+                deps: dep_names
+                grant_chain: ""
+            })
+            if !pkg.caps_declared {
+                findings.push(Finding {
+                    rule_id: "BSBOM-CAP-001"
+                    severity: .Medium
+                    message: "Package '${pkg.name}' omits explicit caps ceiling (defaults to full host access in workspace)"
+                    component: pkg.name.clone()
+                    file: pkg.manifest_path.clone()
+                    line: 1u64
+                    evidence: "missing caps: [...]"
+                })
+            }
+            if pkg.has_ffi {
+                if pkg.ffi_detail == "abi_symbols_only" {
+                    findings.push(Finding {
+                        rule_id: "BSBOM-FFI-006"
+                        severity: .Info
+                        message: "Package '${pkg.name}' declares symbol-only FFI/export ABI (no native C sources or libs declared in manifest)"
+                        component: pkg.name.clone()
+                        file: pkg.manifest_path.clone()
+                        line: 1u64
+                        evidence: pkg.ffi_detail.clone()
+                    })
+                } else {
+                    findings.push(Finding {
+                        rule_id: "BSBOM-FFI-001"
+                        severity: .High
+                        message: "Package '${pkg.name}' declares native FFI (${pkg.ffi_detail}); native code runs outside Blood capability ceilings"
+                        component: pkg.name.clone()
+                        file: pkg.manifest_path.clone()
+                        line: 1u64
+                        evidence: pkg.ffi_detail.clone()
+                    })
+                }
+            }
+        }
+        // Check explicit Dep entries for unpinned git refs and allow_ffi / allow_callbacks
+        for d in pkg.deps {
+            if d.source_kind == .Git && !is_commit_sha(d.rev.clone()) && d.ref_name.starts_with("branch:") {
+                findings.push(Finding {
+                    rule_id: "BSBOM-PIN-001"
+                    severity: .High
+                    message: "Dependency '${d.name}' in '${pkg.name}' tracks mutable branch '${d.ref_name}'"
+                    component: d.name.clone()
+                    file: pkg.manifest_path.clone()
+                    line: 1u64
+                    evidence: d.url.clone()
+                })
+            }
+            if d.allow_ffi {
+                findings.push(Finding {
+                    rule_id: "BSBOM-FFI-002"
+                    severity: .High
+                    message: "Package '${pkg.name}' grants allow_ffi: true to dependency '${d.name}' (trusted native execution, not a sandbox)"
+                    component: d.name.clone()
+                    file: pkg.manifest_path.clone()
+                    line: 1u64
+                    evidence: "allow_ffi: true"
+                })
+            }
+            if d.allow_callbacks.len() > 0u64 {
+                let cbs = std.text.join(d.allow_callbacks, ",")
+                findings.push(Finding {
+                    rule_id: "BSBOM-FFI-003"
+                    severity: .Medium
+                    message: "Package '${pkg.name}' grants native callback registration ($cbs) to '${d.name}'"
+                    component: d.name.clone()
+                    file: pkg.manifest_path.clone()
+                    line: 1u64
+                    evidence: cbs
+                })
+            }
+        }
+    }
+
+    // 2. Merge locked dependencies from package.lock
+    for ld in bundle.locked_deps {
+        let unpinned = ld.commit.len() == 0u64 || !is_commit_sha(ld.commit.clone())
+        let purl = build_purl(ld.name.clone(), ld.url.clone(), ld.version.clone(), ld.commit.clone(), ld.path.clone())
+        let tls_flag = is_unaudited_tls_pkg(ld.name.clone())
+        let crypto_flag = is_unaudited_crypto_pkg(ld.name.clone())
+        match idx_map.get_cloned_str(ld.name.clone()) {
+            .Some(pos) => {
+                nodes[pos].source_url = ld.url.clone()
+                nodes[pos].commit = ld.commit.clone()
+                nodes[pos].hash = ld.hash.clone()
+                nodes[pos].purl = purl
+                nodes[pos].unpinned = unpinned
+                if ld.version.len() > 0u64 { nodes[pos].version = ld.version.clone() }
+                if ld.caps_declared {
+                    nodes[pos].declared_caps_known = true
+                    nodes[pos].declared_caps = ld.caps_mask
+                    nodes[pos].effective_caps = nodes[pos].effective_caps | ld.caps_mask
+                }
+                if tls_flag { nodes[pos].uses_unaudited_tls = true }
+                if crypto_flag { nodes[pos].uses_unaudited_crypto = true }
+                for dn in ld.deps { push_unique_str(mut nodes[pos].deps, dn) }
+            }
+            .None => {
+                let pos = nodes.len()
+                idx_map.insert(ld.name.clone(), pos)
+                nodes.push(EffectiveNode {
+                    name: ld.name.clone()
+                    kind: if ld.url.contains("anomalyco/blood") { "official-pkg" } else { "external-pkg" }
+                    version: if ld.version.len() > 0u64 { ld.version.clone() } else { "0.0.0" }
+                    purl: purl
+                    source_url: ld.url.clone()
+                    commit: ld.commit.clone()
+                    hash: ld.hash.clone()
+                    path: ld.path.clone()
+                    declared_caps_known: ld.caps_declared
+                    declared_caps: ld.caps_mask
+                    effective_caps: if ld.caps_declared { ld.caps_mask } else { 0u16 }
+                    allow_ffi: false
+                    has_ffi: false
+                    uses_unsafe: false
+                    test_only: ld.test_only
+                    unpinned: unpinned
+                    uses_unaudited_crypto: crypto_flag
+                    uses_unaudited_tls: tls_flag
+                    deps: ld.deps.clone()
+                    grant_chain: ""
+                })
+            }
+        }
+        if unpinned {
+            findings.push(Finding {
+                rule_id: "BSBOM-PIN-002"
+                severity: .High
+                message: "Locked dependency '${ld.name}' lacks a pinned 40/64-hex commit SHA"
+                component: ld.name.clone()
+                file: "package.lock"
+                line: 1u64
+                evidence: ld.commit.clone()
+            })
+        }
+        if ld.hash.len() == 0u64 {
+            findings.push(Finding {
+                rule_id: "BSBOM-HASH-001"
+                severity: .Medium
+                message: "Locked dependency '${ld.name}' has no content hash in package.lock"
+                component: ld.name.clone()
+                file: "package.lock"
+                line: 1u64
+                evidence: "missing hash"
+            })
+        }
+    }
+
+    // 3. Apply workspace + package grants (recording grant_chain & checking allow_ffi grants)
+    let all_grants: Vec<GrantRule> = ws_grants
+    for pkg in bundle.packages {
+        for g in pkg.grants { all_grants.push(g.clone()) }
+    }
+    for g in all_grants {
+        let chain = std.text.join(g.via, " -> ")
+        match idx_map.get_cloned_str(g.target.clone()) {
+            .Some(pos) => {
+                nodes[pos].grant_chain = chain.clone()
+                if g.caps_declared {
+                    nodes[pos].effective_caps = nodes[pos].effective_caps | g.caps_mask
+                }
+                if g.allow_ffi {
+                    nodes[pos].allow_ffi = true
+                    findings.push(Finding {
+                        rule_id: "BSBOM-FFI-004"
+                        severity: .High
+                        message: "Transitive Grant ($chain) permits allow_ffi: true"
+                        component: g.target.clone()
+                        file: "workspace.blood"
+                        line: 1u64
+                        evidence: chain
+                    })
+                }
+            }
+            .None => {
+                let pos = nodes.len()
+                idx_map.insert(g.target.clone(), pos)
+                nodes.push(EffectiveNode {
+                    name: g.target.clone()
+                    kind: "granted-transitive"
+                    version: "0.0.0"
+                    purl: build_purl(g.target.clone(), "", "", "", "")
+                    source_url: ""
+                    commit: ""
+                    hash: ""
+                    path: ""
+                    declared_caps_known: g.caps_declared
+                    declared_caps: g.caps_mask
+                    effective_caps: if g.caps_declared { g.caps_mask } else { 0u16 }
+                    allow_ffi: g.allow_ffi
+                    has_ffi: false
+                    uses_unsafe: false
+                    test_only: false
+                    unpinned: false
+                    uses_unaudited_crypto: is_unaudited_crypto_pkg(g.target.clone())
+                    uses_unaudited_tls: is_unaudited_tls_pkg(g.target.clone())
+                    deps: []
+                    grant_chain: chain.clone()
+                })
+                if g.allow_ffi {
+                    findings.push(Finding {
+                        rule_id: "BSBOM-FFI-004"
+                        severity: .High
+                        message: "Transitive Grant ($chain) permits allow_ffi: true"
+                        component: g.target.clone()
+                        file: "workspace.blood"
+                        line: 1u64
+                        evidence: chain
+                    })
+                }
+            }
+        }
+    }
+
+    // 4. Attribute source-level unaudited hits to matching packages / root
+    let root_has_crypto = false
+    let root_has_tls = false
+    let root_has_unsafe = false
+    for h in bundle.unaudited_hits {
+        if h.category == "unaudited_crypto" { root_has_crypto = true }
+        if h.category == "unaudited_tls" { root_has_tls = true }
+        if h.category == "unsafe" { root_has_unsafe = true }
+        if h.category == "unsafe" {
+            findings.push(Finding {
+                rule_id: "BSBOM-UNSAFE-001"
+                severity: .High
+                message: "Source references std.Unsafe (${h.detail})"
+                component: bundle.root_name.clone()
+                file: h.file.clone()
+                line: h.line
+                evidence: h.module_name.clone()
+            })
+        } else if h.category == "unaudited_tls" {
+            findings.push(Finding {
+                rule_id: "BSBOM-TLS-001"
+                severity: .High
+                message: "Unaudited Blood TLS usage detected (${h.detail}); Blood TLS is pre-alpha and not for production"
+                component: h.module_name.clone()
+                file: h.file.clone()
+                line: h.line
+                evidence: h.module_name.clone()
+            })
+        } else if h.category == "unaudited_crypto" {
+            findings.push(Finding {
+                rule_id: "BSBOM-CRYPTO-001"
+                severity: .Medium
+                message: "Unaudited pre-alpha Blood crypto usage (${h.detail})"
+                component: h.module_name.clone()
+                file: h.file.clone()
+                line: h.line
+                evidence: h.module_name.clone()
+            })
+        } else if h.category == "ffi" {
+            findings.push(Finding {
+                rule_id: "BSBOM-FFI-005"
+                severity: .Medium
+                message: "Native C FFI boundary declared (${h.detail})"
+                component: h.module_name.clone()
+                file: h.file.clone()
+                line: h.line
+                evidence: h.module_name.clone()
+            })
+        }
+    }
+    if nodes.len() > 0u64 {
+        if root_has_crypto { nodes[0].uses_unaudited_crypto = true }
+        if root_has_tls { nodes[0].uses_unaudited_tls = true }
+        if root_has_unsafe { nodes[0].uses_unsafe = true }
+    }
+
+    // 5. Fixed-point transitive propagation (bounded iterations; detects cycles)
+    let n = nodes.len()
+    let max_iters = if n < 128u64 { n + 2u64 } else { 128u64 }
+    for _ in 0..max_iters {
+        let changed = false
+        for i in 0..n {
+            let cur_caps = nodes[i].effective_caps
+            let cur_tls = nodes[i].uses_unaudited_tls
+            let cur_crypto = nodes[i].uses_unaudited_crypto
+            let cur_ffi = nodes[i].has_ffi
+            for dn in nodes[i].deps {
+                match idx_map.get_cloned_str(dn.clone()) {
+                    .Some(j) => {
+                        if j != i {
+                            // Propagate transitive unaudited crypto/TLS & FFI upward (and lock caps only when child has declared caps)
+                            if nodes[j].uses_unaudited_tls { cur_tls = true }
+                            if nodes[j].uses_unaudited_crypto { cur_crypto = true }
+                            if nodes[j].has_ffi || nodes[j].allow_ffi { cur_ffi = true }
+                            if nodes[j].declared_caps_known {
+                                cur_caps = cur_caps | nodes[j].effective_caps
+                            }
+                        }
+                    }
+                    .None => {
+                        if is_unaudited_tls_pkg(dn.clone()) { cur_tls = true }
+                        if is_unaudited_crypto_pkg(dn.clone()) { cur_crypto = true }
+                    }
+                }
+            }
+            if cur_caps != nodes[i].effective_caps
+                || cur_tls != nodes[i].uses_unaudited_tls
+                || cur_crypto != nodes[i].uses_unaudited_crypto
+                || cur_ffi != nodes[i].has_ffi {
+                nodes[i].effective_caps = cur_caps
+                nodes[i].uses_unaudited_tls = cur_tls
+                nodes[i].uses_unaudited_crypto = cur_crypto
+                nodes[i].has_ffi = cur_ffi
+                changed = true
+            }
+        }
+        if !changed { break }
+    }
+
+    // Cycle detection via 3-color iterative DFS (0=unvisited, 1=visiting, 2=done)
+    let color: Vec<u8> = Vec.filled(n, 0u8)
+    let has_cycles = false
+    for start in 0..n {
+        if color[start] != 0u8 { continue }
+        let stack_node: Vec<u64> = [start]
+        let stack_edge: Vec<u64> = [0u64]
+        color[start] = 1u8
+        while (stack_node.len() > 0u64) {
+            let top = stack_node.len() - 1u64
+            let u = stack_node[top]
+            let ei = stack_edge[top]
+            if ei >= nodes[u].deps.len() {
+                color[u] = 2u8
+                let _ = try { stack_node.pop()? } catch { _ => 0u64 }
+                let _ = try { stack_edge.pop()? } catch { _ => 0u64 }
+                continue
+            }
+            stack_edge[top] = ei + 1u64
+            let dn = nodes[u].deps[ei].clone()
+            match idx_map.get_cloned_str(dn) {
+                .Some(v) => {
+                    if color[v] == 1u8 {
+                        has_cycles = true
+                    } else if color[v] == 0u8 {
+                        color[v] = 1u8
+                        stack_node.push(v)
+                        stack_edge.push(0u64)
+                    }
+                }
+                .None => {}
+            }
+        }
+    }
+    if has_cycles {
+        findings.push(Finding {
+            rule_id: "BSBOM-GRAPH-001"
+            severity: .Medium
+            message: "Dependency graph contains at least one cycle"
+            component: bundle.root_name.clone()
+            file: "package.lock"
+            line: 1u64
+            evidence: "cyclic dep edge"
+        })
+    }
+
+    // Flag locked unaudited TLS/crypto packages that are non-test
+    let total_caps: u16 = 0u16
+    for node in nodes {
+        if !node.test_only {
+            total_caps = total_caps | node.effective_caps
+        }
+        if node.kind == "official-pkg" && !node.test_only && is_unaudited_tls_pkg(node.name.clone()) {
+            findings.push(Finding {
+                rule_id: "BSBOM-TLS-002"
+                severity: .High
+                message: "Non-test dependency '${node.name}' pulls in pre-alpha unaudited Blood TLS"
+                component: node.name.clone()
+                file: "package.lock"
+                line: 1u64
+                evidence: node.purl.clone()
+            })
+        }
+        if node.kind == "official-pkg" && !node.test_only && is_unaudited_crypto_pkg(node.name.clone()) {
+            findings.push(Finding {
+                rule_id: "BSBOM-CRYPTO-002"
+                severity: .Medium
+                message: "Non-test dependency '${node.name}' pulls in pre-alpha unaudited Blood crypto"
+                component: node.name.clone()
+                file: "package.lock"
+                line: 1u64
+                evidence: node.purl.clone()
+            })
+        }
+    }
+
+    // 6. Merge Thorn lockfile packages & sources
+    let thorn_packages: Vec<ThornPackage> = []
+    let thorn_sources: Vec<ThornSource> = []
+    for tl in bundle.thorn_locks {
+        for tp in tl.packages {
+            thorn_packages.push(tp.clone())
+            if !is_hex_len(tp.revision.clone(), 40u64) {
+                findings.push(Finding {
+                    rule_id: "BSBOM-THORN-001"
+                    severity: .Medium
+                    message: "Thorn package '${tp.name}' lacks a 40-hex recipe revision pin"
+                    component: tp.name.clone()
+                    file: tl.path.clone()
+                    line: 1u64
+                    evidence: tp.revision.clone()
+                })
+            }
+        }
+        for ts in tl.sources {
+            thorn_sources.push(ts.clone())
+            if !is_hex_len(ts.sha256.clone(), 64u64) {
+                findings.push(Finding {
+                    rule_id: "BSBOM-THORN-002"
+                    severity: .High
+                    message: "Thorn source URL lacks a valid 64-hex SHA-256 digest: ${ts.url}"
+                    component: ts.url.clone()
+                    file: tl.path.clone()
+                    line: 1u64
+                    evidence: ts.sha256.clone()
+                })
+            }
+        }
+    }
+
+    // 7. Binary inspection findings (RWX, unsafe RPATH, WASM host imports)
+    for bi in bundle.binaries {
+        if bi.has_rwx {
+            findings.push(Finding {
+                rule_id: "BSBOM-BIN-001"
+                severity: .High
+                message: "Binary '${bi.path}' (${bi.format}/${bi.arch}) contains writable+executable (RWX) memory"
+                component: bi.path.clone()
+                file: bi.path.clone()
+                line: 1u64
+                evidence: bi.sha256.clone()
+            })
+        }
+        for w in bi.warnings {
+            if w.contains("RPATH") || w.contains("RUNPATH") {
+                findings.push(Finding {
+                    rule_id: "BSBOM-BIN-002"
+                    severity: .Medium
+                    message: w.clone()
+                    component: bi.path.clone()
+                    file: bi.path.clone()
+                    line: 1u64
+                    evidence: bi.sha256.clone()
+                })
+            }
+        }
+        if bi.format == "wasm32" && bi.wasm_import_count > 0u64 {
+            let imps = std.text.join(bi.imports, ",")
+            findings.push(Finding {
+                rule_id: "BSBOM-WASM-001"
+                severity: .Info
+                message: "WebAssembly module '${bi.path}' declares ${bi.wasm_import_count} host import(s): $imps"
+                component: bi.path.clone()
+                file: bi.path.clone()
+                line: 1u64
+                evidence: imps
+            })
+        }
+    }
+
+    // 8. Evaluate advisories -> OpenVEX + findings
+    let (vex, adv_findings) = evaluate_advisories(
+        bundle.advisories.view_of(),
+        toolchain.clone(),
+        nodes.view_of(),
+        bundle.root_name.clone(),
+    )
+    for af in adv_findings {
+        findings.push(af.clone())
+    }
+
+    // Sort nodes deterministically by name
+    nodes.sort_by { a, b =>
+        if a.name < b.name { .Less } else if a.name > b.name { .Greater } else { .Equal }
+    }
+    findings.sort_by { a, b =>
+        let ra = severity_rank(a.severity)
+        let rb = severity_rank(b.severity)
+        if ra > rb { .Less }
+        else if ra < rb { .Greater }
+        else if a.rule_id < b.rule_id { .Less }
+        else if a.rule_id > b.rule_id { .Greater }
+        else if a.component < b.component { .Less }
+        else if a.component > b.component { .Greater }
+        else { .Equal }
+    }
+
+    ScanReport {
+        root_name: bundle.root_name.clone()
+        root_version: bundle.root_version.clone()
+        toolchain: toolchain
+        nodes: nodes
+        thorn_packages: thorn_packages
+        thorn_sources: thorn_sources
+        binaries: bundle.binaries.clone()
+        unaudited_hits: bundle.unaudited_hits.clone()
+        findings: findings
+        vex: vex
+        total_effective_caps: total_caps
+        has_cycles: has_cycles
+        files_scanned: bundle.files_scanned
+        bytes_scanned: bundle.bytes_scanned
+        parse_warnings: bundle.parse_warnings.clone()
+    }
+}
+
+/// Computes a privilege-creep diff between a base and head ScanReport.
+pub fn diff_reports(base: ScanReport, head: ScanReport) -> SnapshotDiff {
+    let key = derive_sip_key("blood-sbom:diff:v1", "${base.root_name}:${head.root_name}")
+    let base_map: std.SecureMap<str, u64> = std.SecureMap.with_key(key.clone())
+    let head_map: std.SecureMap<str, u64> = std.SecureMap.with_key(key)
+    for i in 0..base.nodes.len() {
+        base_map.insert(base.nodes[i].name.clone(), i)
+    }
+    for i in 0..head.nodes.len() {
+        head_map.insert(head.nodes[i].name.clone(), i)
+    }
+
+    let added_deps: Vec<str> = []
+    let removed_deps: Vec<str> = []
+    let changed_versions: Vec<str> = []
+    let widened_caps: Vec<str> = []
+    let narrowed_caps: Vec<str> = []
+    let new_ffi: Vec<str> = []
+    let new_unaudited: Vec<str> = []
+    let new_bin_imports: Vec<str> = []
+    let new_high_findings: Vec<str> = []
+    let net_new_caps: u64 = 0u64
+
+    for hn in head.nodes {
+        match base_map.get_cloned_str(hn.name.clone()) {
+            .None => {
+                added_deps.push("${hn.name}@${hn.version} (caps=${cap_summary(hn.effective_caps)})")
+                net_new_caps += popcount_caps(hn.effective_caps)
+                if hn.allow_ffi || hn.has_ffi {
+                    new_ffi.push(hn.name.clone())
+                }
+                if hn.uses_unaudited_tls || hn.uses_unaudited_crypto {
+                    new_unaudited.push(hn.name.clone())
+                }
+            }
+            .Some(bi) => {
+                let bn = base.nodes[bi]
+                if bn.version != hn.version || bn.commit != hn.commit {
+                    changed_versions.push("${hn.name}: ${bn.version} (${bn.commit}) -> ${hn.version} (${hn.commit})")
+                }
+                let added_mask = hn.effective_caps & (CAP_ALL ^ bn.effective_caps)
+                let removed_mask = bn.effective_caps & (CAP_ALL ^ hn.effective_caps)
+                if added_mask != 0u16 {
+                    widened_caps.push("${hn.name}: +[${cap_summary(added_mask)}]")
+                    net_new_caps += popcount_caps(added_mask)
+                }
+                if removed_mask != 0u16 {
+                    narrowed_caps.push("${hn.name}: -[${cap_summary(removed_mask)}]")
+                }
+                if (hn.allow_ffi || hn.has_ffi) && !(bn.allow_ffi || bn.has_ffi) {
+                    new_ffi.push(hn.name.clone())
+                }
+                if (hn.uses_unaudited_tls && !bn.uses_unaudited_tls) || (hn.uses_unaudited_crypto && !bn.uses_unaudited_crypto) {
+                    new_unaudited.push(hn.name.clone())
+                }
+            }
+        }
+    }
+    for bn in base.nodes {
+        if !head_map.contains_str(bn.name.clone()) {
+            removed_deps.push("${bn.name}@${bn.version}")
+        }
+    }
+
+    // Track new binary imports across snapshot
+    let base_imps: Vec<str> = []
+    for b in base.binaries {
+        for imp in b.imports { push_unique_str(mut base_imps, "${b.path}:$imp") }
+    }
+    for h in head.binaries {
+        for imp in h.imports {
+            let tag = "${h.path}:$imp"
+            if !has_str(base_imps.view_of(), tag.clone()) {
+                new_bin_imports.push(tag)
+            }
+        }
+    }
+
+    // Track new High/Critical findings
+    let base_fkeys: Vec<str> = []
+    for f in base.findings {
+        if severity_rank(f.severity) >= 3u8 {
+            push_unique_str(mut base_fkeys, "${f.rule_id}|${f.component}|${f.file}")
+        }
+    }
+    for f in head.findings {
+        if severity_rank(f.severity) >= 3u8 {
+            let fk = "${f.rule_id}|${f.component}|${f.file}"
+            if !has_str(base_fkeys.view_of(), fk) {
+                new_high_findings.push("${f.rule_id} [${severity_str(f.severity)}] ${f.component}: ${f.message}")
+            }
+        }
+    }
+
+    SnapshotDiff {
+        base_name: base.root_name.clone()
+        head_name: head.root_name.clone()
+        added_deps: added_deps
+        removed_deps: removed_deps
+        changed_versions: changed_versions
+        widened_caps: widened_caps
+        narrowed_caps: narrowed_caps
+        new_ffi: new_ffi
+        new_unaudited: new_unaudited
+        new_binary_imports: new_bin_imports
+        new_high_findings: new_high_findings
+        net_new_caps_count: net_new_caps
+    }
+}

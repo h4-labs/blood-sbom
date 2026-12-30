@@ -1,0 +1,141 @@
+// Bounded, safe directory walker for blood-sbom (uses std.sys.Fs only).
+// Skips .git, .blood, target, node_modules, __pycache__; ignores symlinks to avoid loops;
+// enforces file-count, depth, per-file byte, and total byte limits.
+
+pub const MAX_DEPTH: u64 = 12u64
+pub const MAX_FILES: u64 = 4096u64
+pub const MAX_FILE_BYTES: u64 = 16777216u64
+pub const MAX_TOTAL_BYTES: u64 = 268435456u64
+pub const MAX_BIN_BYTES: u64 = 67108864u64
+
+fn should_skip_dir(name: str) -> bool {
+    match name {
+        ".git" => true
+        ".blood" => true
+        "target" => true
+        "node_modules" => true
+        "__pycache__" => true
+        ".venv" => true
+        "dist" => true
+        _ => false
+    }
+}
+
+fn is_binary_ext(path: str) -> bool {
+    path.ends_with(".wasm")
+        || path.ends_with(".so")
+        || path.ends_with(".dylib")
+        || path.ends_with(".dll")
+        || path.ends_with(".exe")
+}
+
+fn is_interesting_file(name: str) -> bool {
+    name == "package.blood"
+        || name == "workspace.blood"
+        || name == "package.lock"
+        || name == "thorn.lock"
+        || name.ends_with(".blood")
+        || is_binary_ext(name)
+}
+
+fn join_rel(prefix: str, name: str) -> str {
+    if prefix.len() == 0u64 { name.clone() } else { "$prefix/$name" }
+}
+
+fn join_fs(base: str, name: str) -> str {
+    if base.ends_with("/") { "$base$name" } else { "$base/$name" }
+}
+
+/// Recursively collects relevant manifest, lockfile, .blood source, and binary paths
+/// using an explicit stack (no unbounded recursion).
+pub fn walk_repo(root: str) -> (Vec<(str, str, u64)>, Vec<str>) needs { std.sys.Fs } {
+    let files: Vec<(str, str, u64)> = []
+    let warnings: Vec<str> = []
+    let stack_fs: Vec<str> = [root.clone()]
+    let stack_rel: Vec<str> = [""]
+    let stack_depth: Vec<u64> = [0u64]
+    let total_bytes: u64 = 0u64
+
+    while (stack_fs.len() > 0u64 && files.len() < MAX_FILES) {
+        let top = stack_fs.len() - 1u64
+        let dir_fs = stack_fs[top].clone()
+        let dir_rel = stack_rel[top].clone()
+        let depth = stack_depth[top]
+        let _ = try { stack_fs.pop()? } catch { _ => "" }
+        let _ = try { stack_rel.pop()? } catch { _ => "" }
+        let _ = try { stack_depth.pop()? } catch { _ => 0u64 }
+
+        if depth > MAX_DEPTH {
+            warnings.push("skipped directory deeper than $MAX_DEPTH: $dir_rel")
+            continue
+        }
+        let entries = try { std.sys.Fs.list(dir_fs.clone())? } catch {
+            _ => {
+                warnings.push("cannot list directory: $dir_rel")
+                continue
+            }
+        }
+        for e in entries {
+            if files.len() >= MAX_FILES {
+                warnings.push("reached MAX_FILES=$MAX_FILES cap")
+                break
+            }
+            let name = e.name.clone()
+            if name == "." || name == ".." { continue }
+            let full = join_fs(dir_fs.clone(), name.clone())
+            let rel = join_rel(dir_rel.clone(), name.clone())
+            match e.kind {
+                .Symlink => continue
+                .Dir => {
+                    if !should_skip_dir(name) && depth < MAX_DEPTH {
+                        stack_fs.push(full)
+                        stack_rel.push(rel)
+                        stack_depth.push(depth + 1u64)
+                    }
+                }
+                .File => {
+                    if !is_interesting_file(name) { continue }
+                    let st = try { std.sys.Fs.stat(full.clone())? } catch { _ => continue }
+                    let cap = if is_binary_ext(name) { MAX_BIN_BYTES } else { MAX_FILE_BYTES }
+                    if st.len > cap {
+                        warnings.push("skipped oversized file (${st.len} B): $rel")
+                        continue
+                    }
+                    if total_bytes + st.len > MAX_TOTAL_BYTES {
+                        warnings.push("reached MAX_TOTAL_BYTES cap at $rel")
+                        return (files, warnings)
+                    }
+                    total_bytes += st.len
+                    files.push((full, rel, st.len))
+                }
+                .Other => continue
+            }
+        }
+    }
+    files.sort_by { a, b =>
+        if a.1 < b.1 { .Less } else if a.1 > b.1 { .Greater } else { .Equal }
+    }
+    (files, warnings)
+}
+
+/// Checks whether a filesystem path is a regular directory.
+pub fn is_dir(path: str) -> bool needs { std.sys.Fs } {
+    match (try { std.sys.Fs.stat(path)? } catch { _ => return false }) {
+        st => match st.kind {
+            .Dir => true
+            _ => false
+        }
+    }
+}
+
+/// Extracts basename from a slash-delimited path.
+pub fn basename(path: str) -> str {
+    let trimmed = if path.ends_with("/") && path.len() > 1u64 {
+        path[0..path.len() - 1u64].clone()
+    } else {
+        path.clone()
+    }
+    let parts = trimmed.split("/")
+    if parts.len() == 0u64 { return trimmed }
+    parts[parts.len() - 1u64].clone()
+}

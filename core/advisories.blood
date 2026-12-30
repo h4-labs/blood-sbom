@@ -1,0 +1,181 @@
+// Advisory parser & OpenVEX correlator (caps: []).
+// Supports:
+// - HOL blood-advisories.json: [{"id","affected","fixed","shape"}] (applies to package "blood")
+// - Extended generic advisory array: [{"id","package","affected","fixed","summary","source"}]
+
+pub fn parse_advisories_json(src: str) -> Result<Vec<Advisory>, str> {
+    let out: Vec<Advisory> = []
+    let bytes = std.bytes.of_str(src)
+    let root = std.json.Cursor.new(bytes.view_of())
+    let kind = try { root.kind()? } catch { _ => return .Err("invalid advisories JSON") }
+    let arr_cur = match kind {
+        .Array => root
+        .Object => {
+            match (try { root.opt_field("advisories")? } catch { _ => .None }) {
+                .Some(c) => c
+                .None => {
+                    match (try { root.opt_field("vulns")? } catch { _ => .None }) {
+                        .Some(c2) => c2
+                        .None => return .Err("advisories object missing advisories/vulns array")
+                    }
+                }
+            }
+        }
+        _ => return .Err("expected JSON array or object for advisories")
+    }
+    let cur = arr_cur
+    let count: u64 = 0u64
+    loop (count = 0u64) {
+        if count >= 4096u64 { break }
+        match (try { cur.next_elem()? } catch { _ => .None }) {
+            .Some(item) => {
+                let id = try { item.str_or("id", "")? } catch { _ => "" }
+                if id.len() > 0u64 {
+                    let pkg = try { item.str_or("package", "blood")? } catch { _ => "blood" }
+                    let affected = try { item.str_or("affected", "")? } catch { _ => "" }
+                    let fixed = try { item.str_or("fixed", "")? } catch { _ => "" }
+                    let shape = try { item.str_or("shape", "")? } catch { _ => "" }
+                    let summary = if shape.len() > 0u64 {
+                        shape
+                    } else {
+                        try { item.str_or("summary", "")? } catch { _ => "" }
+                    }
+                    let source = try { item.str_or("source", "blood-advisories")? } catch { _ => "blood-advisories" }
+                    out.push(Advisory {
+                        id: id
+                        source: source
+                        package_name: pkg
+                        affected_spec: affected
+                        fixed_version: fixed
+                        summary: summary
+                    })
+                }
+                continue(count + 1u64)
+            }
+            .None => break
+        }
+    }
+    .Ok(out)
+}
+
+/// Evaluates advisories against toolchain and resolved components, emitting OpenVEX statements.
+pub fn evaluate_advisories(
+    advisories: [Advisory],
+    toolchain: str,
+    nodes: [EffectiveNode],
+    root_name: str,
+) -> (Vec<VexStatement>, Vec<Finding>) {
+    let vex: Vec<VexStatement> = []
+    let findings: Vec<Finding> = []
+
+    for adv in advisories {
+        if adv.package_name == "blood" {
+            let ref_id = if toolchain.len() > 0u64 {
+                "pkg:github/anomalyco/blood@v$toolchain"
+            } else {
+                "pkg:generic/$root_name"
+            }
+            if toolchain.len() == 0u64 {
+                vex.push(VexStatement {
+                    advisory_id: adv.id.clone()
+                    source: adv.source.clone()
+                    status: "under_investigation"
+                    justification: ""
+                    impact_statement: "No toolchain pin declared in workspace.blood or package.blood; cannot prove affected status."
+                    product_ref: ref_id
+                    summary: adv.summary.clone()
+                    fixed_version: adv.fixed_version.clone()
+                })
+                continue
+            }
+            let hit = version_matches_spec(toolchain.clone(), adv.affected_spec.clone())
+            if hit {
+                vex.push(VexStatement {
+                    advisory_id: adv.id.clone()
+                    source: adv.source.clone()
+                    status: "affected"
+                    justification: ""
+                    impact_statement: "Pinned Blood toolchain $toolchain matches affected range ${adv.affected_spec}."
+                    product_ref: ref_id
+                    summary: adv.summary.clone()
+                    fixed_version: adv.fixed_version.clone()
+                })
+                findings.push(Finding {
+                    rule_id: "BSBOM-ADV-001"
+                    severity: .High
+                    message: "Pinned Blood toolchain $toolchain is affected by ${adv.id} (fixed in ${adv.fixed_version}): ${adv.summary}"
+                    component: "blood@$toolchain"
+                    file: "workspace.blood"
+                    line: 1u64
+                    evidence: "${adv.id} (${adv.affected_spec})"
+                })
+            } else {
+                vex.push(VexStatement {
+                    advisory_id: adv.id.clone()
+                    source: adv.source.clone()
+                    status: "fixed"
+                    justification: ""
+                    impact_statement: "Pinned Blood toolchain $toolchain is outside affected range ${adv.affected_spec}."
+                    product_ref: ref_id
+                    summary: adv.summary.clone()
+                    fixed_version: adv.fixed_version.clone()
+                })
+            }
+            continue
+        }
+
+        // Package-specific advisories
+        let matched_any = false
+        for node in nodes {
+            if node.name == adv.package_name {
+                matched_any = true
+                let hit = version_matches_spec(node.version.clone(), adv.affected_spec.clone())
+                if hit {
+                    vex.push(VexStatement {
+                        advisory_id: adv.id.clone()
+                        source: adv.source.clone()
+                        status: "affected"
+                        justification: ""
+                        impact_statement: "Component ${node.name}@${node.version} matches ${adv.affected_spec}."
+                        product_ref: node.purl.clone()
+                        summary: adv.summary.clone()
+                        fixed_version: adv.fixed_version.clone()
+                    })
+                    findings.push(Finding {
+                        rule_id: "BSBOM-ADV-002"
+                        severity: .High
+                        message: "Dependency ${node.name}@${node.version} matches ${adv.id} (fixed in ${adv.fixed_version}): ${adv.summary}"
+                        component: "${node.name}@${node.version}"
+                        file: node.path.clone()
+                        line: 1u64
+                        evidence: "${adv.id} (${adv.affected_spec})"
+                    })
+                } else {
+                    vex.push(VexStatement {
+                        advisory_id: adv.id.clone()
+                        source: adv.source.clone()
+                        status: "not_affected"
+                        justification: "vulnerable_code_not_present"
+                        impact_statement: "Version ${node.version} is outside affected range ${adv.affected_spec}."
+                        product_ref: node.purl.clone()
+                        summary: adv.summary.clone()
+                        fixed_version: adv.fixed_version.clone()
+                    })
+                }
+            }
+        }
+        if !matched_any {
+            vex.push(VexStatement {
+                advisory_id: adv.id.clone()
+                source: adv.source.clone()
+                status: "not_affected"
+                justification: "component_not_present"
+                impact_statement: "Component ${adv.package_name} is not present in the resolved dependency graph."
+                product_ref: "pkg:generic/${adv.package_name}"
+                summary: adv.summary.clone()
+                fixed_version: adv.fixed_version.clone()
+            })
+        }
+    }
+    (vex, findings)
+}

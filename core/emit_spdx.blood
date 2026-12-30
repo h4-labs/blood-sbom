@@ -1,0 +1,98 @@
+// Deterministic SPDX 3.0.1 JSON-LD emitter (caps: []).
+
+pub fn emit_spdx(report: ScanReport, pretty: bool) -> str {
+    let out = std.bytes.Bytes.new()
+    let doc_id = "https://h4-labs.github.io/blood-sbom/spdx/${safe_id(report.root_name)}"
+    let root_id = "$doc_id#root"
+
+    out.push_byte(123u8)
+    push_kv_str(mut out, "@context", "https://spdx.org/rdf/3.0.1/spdx-context.jsonld", false)
+    push_kv_key(mut out, "@graph", true)
+    out.push_byte(91u8)
+
+    // SpdxDocument
+    out.push_byte(123u8)
+    push_kv_str(mut out, "type", "SpdxDocument", false)
+    push_kv_str(mut out, "spdxId", "$doc_id#doc", true)
+    push_kv_str(mut out, "name", "${report.root_name}-sbom", true)
+    push_kv_key(mut out, "rootElement", true)
+    push_str_array(mut out, [root_id.clone()])
+    out.push_byte(125u8)
+
+    // Root package
+    out.push_byte(44u8)
+    out.push_byte(123u8)
+    push_kv_str(mut out, "type", "software_Package", false)
+    push_kv_str(mut out, "spdxId", root_id.clone(), true)
+    push_kv_str(mut out, "name", report.root_name.clone(), true)
+    push_kv_str(mut out, "software_packageVersion", report.root_version.clone(), true)
+    push_kv_str(mut out, "comment", "toolchain=${report.toolchain} effective_caps=${cap_summary(report.total_effective_caps)}", true)
+    out.push_byte(125u8)
+
+    // Dependency packages
+    for node in report.nodes {
+        let pid = "$doc_id#pkg-${safe_id(node.name)}"
+        out.push_byte(44u8)
+        out.push_byte(123u8)
+        push_kv_str(mut out, "type", "software_Package", false)
+        push_kv_str(mut out, "spdxId", pid.clone(), true)
+        push_kv_str(mut out, "name", node.name.clone(), true)
+        push_kv_str(mut out, "software_packageVersion", node.version.clone(), true)
+        push_kv_str(mut out, "software_packageUrl", node.purl.clone(), true)
+        if node.source_url.len() > 0u64 {
+            push_kv_str(mut out, "software_downloadLocation", node.source_url.clone(), true)
+        }
+        let note = "caps=${cap_summary(node.effective_caps)} allow_ffi=${node.allow_ffi} unaudited_crypto=${node.uses_unaudited_crypto} unaudited_tls=${node.uses_unaudited_tls}"
+        push_kv_str(mut out, "comment", note, true)
+        out.push_byte(125u8)
+
+        // Relationship from root -> pkg
+        out.push_byte(44u8)
+        out.push_byte(123u8)
+        push_kv_str(mut out, "type", "Relationship", false)
+        push_kv_str(mut out, "spdxId", "$doc_id#rel-root-${safe_id(node.name)}", true)
+        push_kv_str(mut out, "relationshipType", if node.test_only { "devDependencyOf" } else { "dependsOn" }, true)
+        push_kv_str(mut out, "from", root_id.clone(), true)
+        push_kv_key(mut out, "to", true)
+        push_str_array(mut out, [pid])
+        out.push_byte(125u8)
+    }
+
+    // Thorn packages
+    for tp in report.thorn_packages {
+        let tid = "$doc_id#thorn-${safe_id(tp.name)}"
+        out.push_byte(44u8)
+        out.push_byte(123u8)
+        push_kv_str(mut out, "type", "software_Package", false)
+        push_kv_str(mut out, "spdxId", tid, true)
+        push_kv_str(mut out, "name", tp.name.clone(), true)
+        push_kv_str(mut out, "software_packageVersion", tp.version.clone(), true)
+        push_kv_str(mut out, "comment", "thorn recipe=${tp.recipe} revision=${tp.revision}", true)
+        out.push_byte(125u8)
+    }
+
+    // Binary artifacts
+    for bi in report.binaries {
+        let bid = "$doc_id#bin-${safe_id(bi.path)}"
+        out.push_byte(44u8)
+        out.push_byte(123u8)
+        push_kv_str(mut out, "type", "software_File", false)
+        push_kv_str(mut out, "spdxId", bid, true)
+        push_kv_str(mut out, "name", bi.path.clone(), true)
+        push_kv_str(mut out, "comment", "format=${bi.format} arch=${bi.arch} rwx=${bi.has_rwx} wasm_imports=${bi.wasm_import_count}", true)
+        if bi.sha256.len() == 64u64 {
+            push_kv_key(mut out, "verifiedUsing", true)
+            out.push_str("[{")
+            push_kv_str(mut out, "type", "Hash", false)
+            push_kv_str(mut out, "algorithm", "sha256", true)
+            push_kv_str(mut out, "hashValue", bi.sha256.clone(), true)
+            out.push_str("}]")
+        }
+        out.push_byte(125u8)
+    }
+
+    out.push_byte(93u8)
+    out.push_byte(125u8)
+    let raw = std.text.from_utf8_lossy(out.view_of())
+    maybe_pretty(raw, pretty)
+}

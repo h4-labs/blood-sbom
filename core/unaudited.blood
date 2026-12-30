@@ -1,0 +1,175 @@
+// Static detector for Blood pre-alpha unaudited crypto/TLS usage and unsafe/FFI escape hatches.
+// Strips // comments and string literals before token matching so prose does not trigger false positives.
+
+pub fn is_unaudited_tls_pkg(name: str) -> bool {
+    match name {
+        "tls" => true
+        "tls.io" => true
+        "http.tls" => true
+        _ => false
+    }
+}
+
+pub fn is_unaudited_crypto_pkg(name: str) -> bool {
+    match name {
+        "crypto" => true
+        "bls" => true
+        "jwt" => true
+        "kzg" => true
+        "merkle" => true
+        "secp256k1" => true
+        _ => false
+    }
+}
+
+/// Replaces // comments and "..." string literal interiors with spaces, preserving line count.
+fn strip_comments_and_strings(line: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let n = line.len()
+    let i: u64 = 0u64
+    let in_str = false
+    loop (i = 0u64, in_str = false) {
+        if i >= n { break }
+        let b = line.byte(i)
+        if in_str {
+            if b == 92u8 && i + 1u64 < n {
+                out.push_byte(32u8)
+                out.push_byte(32u8)
+                continue(i + 2u64, true)
+            }
+            if b == 34u8 {
+                out.push_byte(34u8)
+                continue(i + 1u64, false)
+            }
+            out.push_byte(32u8)
+            continue(i + 1u64, true)
+        }
+        if b == 47u8 && i + 1u64 < n && line.byte(i + 1u64) == 47u8 {
+            break
+        }
+        if b == 34u8 {
+            out.push_byte(34u8)
+            continue(i + 1u64, true)
+        }
+        out.push_byte(b)
+        continue(i + 1u64, false)
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+fn contains_word(code: str, needle: str) -> bool {
+    let nlen = needle.len()
+    let clen = code.len()
+    if nlen == 0u64 || clen < nlen {
+        return false
+    }
+    let from: u64 = 0u64
+    loop (from = 0u64) {
+        if from + nlen > clen { break }
+        match (try code.find_from(needle, from)) {
+            .Ok(pos) => {
+                let left_ok = if pos == 0u64 {
+                    true
+                } else {
+                    let lb = code.byte(pos - 1u64)
+                    !((lb >= 65u8 && lb <= 90u8) || (lb >= 97u8 && lb <= 122u8) || (lb >= 48u8 && lb <= 57u8) || lb == 95u8)
+                }
+                let rpos = pos + nlen
+                let right_ok = if rpos >= clen {
+                    true
+                } else {
+                    let rb = code.byte(rpos)
+                    !((rb >= 65u8 && rb <= 90u8) || (rb >= 97u8 && rb <= 122u8) || (rb >= 48u8 && rb <= 57u8) || rb == 95u8)
+                }
+                if left_ok && right_ok {
+                    return true
+                }
+                continue(pos + 1u64)
+            }
+            .Err(_) => break
+        }
+    }
+    false
+}
+
+/// Scans a single `.blood` source file for unaudited crypto/TLS and escape hatches.
+/// Skips test-only hits only by marking category if path ends with `_tests.blood`.
+pub fn scan_blood_source(src: str, file_path: str) -> Vec<UnauditedHit> {
+    let hits: Vec<UnauditedHit> = []
+    let lines = src.lines()
+    let max_lines: u64 = 200000u64
+    let is_test = file_path.ends_with("_tests.blood") || file_path.ends_with("_spec.blood") || file_path.contains("/tests/")
+    let limit = if lines.len() < max_lines { lines.len() } else { max_lines }
+    for idx in 0..limit {
+        let code = strip_comments_and_strings(lines[idx])
+        if code.len() == 0u64 { continue }
+        let ln = idx + 1u64
+        let cat_suffix = if is_test { "_test" } else { "" }
+
+        if contains_word(code, "std.Unsafe") {
+            hits.push(UnauditedHit {
+                file: file_path.clone()
+                line: ln
+                module_name: "std.Unsafe"
+                category: "unsafe$cat_suffix"
+                detail: "references std.Unsafe raw memory capability"
+            })
+        }
+        if contains_word(code, "std.os.Libc") {
+            hits.push(UnauditedHit {
+                file: file_path.clone()
+                line: ln
+                module_name: "std.os.Libc"
+                category: "ffi$cat_suffix"
+                detail: "references std.os.Libc outside Host"
+            })
+        }
+        if contains_word(code, "extern service") || contains_word(code, "@c_fn") || contains_word(code, "@export") {
+            hits.push(UnauditedHit {
+                file: file_path.clone()
+                line: ln
+                module_name: "extern_ffi"
+                category: "ffi$cat_suffix"
+                detail: "declares native C FFI boundary"
+            })
+        }
+        if contains_word(code, "std.crypto") {
+            hits.push(UnauditedHit {
+                file: file_path.clone()
+                line: ln
+                module_name: "std.crypto"
+                category: "unaudited_crypto$cat_suffix"
+                detail: "uses pre-alpha unaudited std.crypto"
+            })
+        }
+        if contains_word(code, "std.hash.Blake3") {
+            hits.push(UnauditedHit {
+                file: file_path.clone()
+                line: ln
+                module_name: "std.hash.Blake3"
+                category: "unaudited_crypto$cat_suffix"
+                detail: "uses pre-alpha unaudited BLAKE3 in std.hash"
+            })
+        }
+        if contains_word(code, "tls.io") || contains_word(code, "http.tls") || contains_word(code, "TlsHandshake") {
+            hits.push(UnauditedHit {
+                file: file_path.clone()
+                line: ln
+                module_name: "pkg/tls"
+                category: "unaudited_tls$cat_suffix"
+                detail: "uses pre-alpha unaudited Blood TLS"
+            })
+        }
+        if contains_word(code, "std.Map") && !contains_word(code, "std.SecureMap") {
+            // Only flag explicit qualified std.Map usage inside parser/net contexts — informational
+            hits.push(UnauditedHit {
+                file: file_path.clone()
+                line: ln
+                module_name: "std.Map"
+                category: "hashdos_info$cat_suffix"
+                detail: "unseeded std.Map (use std.SecureMap for untrusted keys)"
+            })
+        }
+    }
+    hits
+}

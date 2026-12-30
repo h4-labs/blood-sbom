@@ -1,0 +1,414 @@
+// Snapshot JSON, Markdown summary, Diff JSON/MD, Mermaid, and DOT graph emitters (caps: []).
+
+pub fn emit_snapshot_json(report: ScanReport, pretty: bool) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(123u8)
+    push_kv_str(mut out, "schema", "blood-sbom-snapshot/v1", false)
+    push_kv_str(mut out, "root_name", report.root_name.clone(), true)
+    push_kv_str(mut out, "root_version", report.root_version.clone(), true)
+    push_kv_str(mut out, "toolchain", report.toolchain.clone(), true)
+    push_kv_u64(mut out, "total_effective_caps", report.total_effective_caps.to_u64(), true)
+    push_kv_str(mut out, "effective_caps_summary", cap_summary(report.total_effective_caps), true)
+    push_kv_bool(mut out, "has_cycles", report.has_cycles, true)
+    push_kv_u64(mut out, "files_scanned", report.files_scanned, true)
+    push_kv_u64(mut out, "bytes_scanned", report.bytes_scanned, true)
+
+    push_kv_key(mut out, "nodes", true)
+    out.push_byte(91u8)
+    for i in 0..report.nodes.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        let n = report.nodes[i]
+        out.push_byte(123u8)
+        push_kv_str(mut out, "name", n.name.clone(), false)
+        push_kv_str(mut out, "kind", n.kind.clone(), true)
+        push_kv_str(mut out, "version", n.version.clone(), true)
+        push_kv_str(mut out, "purl", n.purl.clone(), true)
+        push_kv_str(mut out, "commit", n.commit.clone(), true)
+        push_kv_str(mut out, "hash", n.hash.clone(), true)
+        push_kv_str(mut out, "path", n.path.clone(), true)
+        push_kv_bool(mut out, "declared_caps_known", n.declared_caps_known, true)
+        push_kv_u64(mut out, "declared_caps", n.declared_caps.to_u64(), true)
+        push_kv_u64(mut out, "effective_caps", n.effective_caps.to_u64(), true)
+        push_kv_bool(mut out, "allow_ffi", n.allow_ffi, true)
+        push_kv_bool(mut out, "has_ffi", n.has_ffi, true)
+        push_kv_bool(mut out, "uses_unsafe", n.uses_unsafe, true)
+        push_kv_bool(mut out, "test_only", n.test_only, true)
+        push_kv_bool(mut out, "unpinned", n.unpinned, true)
+        push_kv_bool(mut out, "uses_unaudited_crypto", n.uses_unaudited_crypto, true)
+        push_kv_bool(mut out, "uses_unaudited_tls", n.uses_unaudited_tls, true)
+        push_kv_str(mut out, "grant_chain", n.grant_chain.clone(), true)
+        push_kv_key(mut out, "deps", true)
+        push_str_array(mut out, n.deps.view_of())
+        out.push_byte(125u8)
+    }
+    out.push_byte(93u8)
+
+    push_kv_key(mut out, "thorn_packages", true)
+    out.push_byte(91u8)
+    for i in 0..report.thorn_packages.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        let tp = report.thorn_packages[i]
+        out.push_byte(123u8)
+        push_kv_str(mut out, "name", tp.name.clone(), false)
+        push_kv_str(mut out, "version", tp.version.clone(), true)
+        push_kv_str(mut out, "recipe", tp.recipe.clone(), true)
+        push_kv_str(mut out, "revision", tp.revision.clone(), true)
+        push_kv_str(mut out, "bundle", tp.bundle.clone(), true)
+        out.push_byte(125u8)
+    }
+    out.push_byte(93u8)
+
+    push_kv_key(mut out, "binaries", true)
+    out.push_byte(91u8)
+    for i in 0..report.binaries.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        let bi = report.binaries[i]
+        out.push_byte(123u8)
+        push_kv_str(mut out, "path", bi.path.clone(), false)
+        push_kv_str(mut out, "format", bi.format.clone(), true)
+        push_kv_str(mut out, "arch", bi.arch.clone(), true)
+        push_kv_str(mut out, "sha256", bi.sha256.clone(), true)
+        push_kv_u64(mut out, "size_bytes", bi.size_bytes, true)
+        push_kv_bool(mut out, "has_rwx", bi.has_rwx, true)
+        push_kv_bool(mut out, "is_signed", bi.is_signed, true)
+        push_kv_str(mut out, "interp", bi.interp.clone(), true)
+        push_kv_str(mut out, "min_glibc", bi.min_glibc.clone(), true)
+        push_kv_u64(mut out, "wasm_import_count", bi.wasm_import_count, true)
+        push_kv_key(mut out, "imports", true)
+        push_str_array(mut out, bi.imports.view_of())
+        push_kv_key(mut out, "exports", true)
+        push_str_array(mut out, bi.exports.view_of())
+        push_kv_key(mut out, "rpaths", true)
+        push_str_array(mut out, bi.rpaths.view_of())
+        push_kv_key(mut out, "warnings", true)
+        push_str_array(mut out, bi.warnings.view_of())
+        out.push_byte(125u8)
+    }
+    out.push_byte(93u8)
+
+    push_kv_key(mut out, "findings", true)
+    out.push_byte(91u8)
+    for i in 0..report.findings.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        let f = report.findings[i]
+        out.push_byte(123u8)
+        push_kv_str(mut out, "rule_id", f.rule_id.clone(), false)
+        push_kv_str(mut out, "severity", severity_str(f.severity), true)
+        push_kv_str(mut out, "component", f.component.clone(), true)
+        push_kv_str(mut out, "file", f.file.clone(), true)
+        push_kv_u64(mut out, "line", f.line, true)
+        push_kv_str(mut out, "message", f.message.clone(), true)
+        push_kv_str(mut out, "evidence", f.evidence.clone(), true)
+        out.push_byte(125u8)
+    }
+    out.push_byte(93u8)
+
+    push_kv_key(mut out, "vex", true)
+    out.push_byte(91u8)
+    for i in 0..report.vex.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        let v = report.vex[i]
+        out.push_byte(123u8)
+        push_kv_str(mut out, "advisory_id", v.advisory_id.clone(), false)
+        push_kv_str(mut out, "status", v.status.clone(), true)
+        push_kv_str(mut out, "justification", v.justification.clone(), true)
+        push_kv_str(mut out, "product_ref", v.product_ref.clone(), true)
+        push_kv_str(mut out, "impact_statement", v.impact_statement.clone(), true)
+        out.push_byte(125u8)
+    }
+    out.push_byte(93u8)
+
+    out.push_byte(125u8)
+    let raw = std.text.from_utf8_lossy(out.view_of())
+    maybe_pretty(raw, pretty)
+}
+
+/// Parses a previously emitted `blood-sbom-snapshot/v1` JSON document back into ScanReport.
+pub fn parse_snapshot_json(src: str) -> Result<ScanReport, str> {
+    let bytes = std.bytes.of_str(src)
+    let root = std.json.Cursor.new(bytes.view_of())
+    let schema = try { root.str_or("schema", "")? } catch { _ => return .Err("invalid snapshot JSON") }
+    if schema != "blood-sbom-snapshot/v1" {
+        return .Err("unsupported snapshot schema: $schema")
+    }
+    let root_name = try { root.str_or("root_name", "unknown")? } catch { _ => "unknown" }
+    let root_version = try { root.str_or("root_version", "0.0.0")? } catch { _ => "0.0.0" }
+    let toolchain = try { root.str_or("toolchain", "")? } catch { _ => "" }
+    let total_caps = (try { root.u64_or("total_effective_caps", 0u64)? } catch { _ => 0u64 }).to_u16()
+    let has_cycles = try { root.bool_or("has_cycles", false)? } catch { _ => false }
+    let nodes: Vec<EffectiveNode> = []
+    let binaries: Vec<BinInfo> = []
+    let findings: Vec<Finding> = []
+
+    match (try { root.opt_field("nodes")? } catch { _ => .None }) {
+        .Some(nc) => {
+            let cur = nc
+            loop (k: u64 = 0u64) {
+                if k >= 16384u64 { break }
+                match (try { cur.next_elem()? } catch { _ => .None }) {
+                    .Some(it) => {
+                        let deps: Vec<str> = []
+                        match (try { it.opt_field("deps")? } catch { _ => .None }) {
+                            .Some(dc) => {
+                                let dcur = dc
+                                loop (j: u64 = 0u64) {
+                                    if j >= 2048u64 { break }
+                                    match (try { dcur.next_elem()? } catch { _ => .None }) {
+                                        .Some(de) => {
+                                            deps.push(try { de.as_str()? } catch { _ => "" })
+                                            continue(j + 1u64)
+                                        }
+                                        .None => break
+                                    }
+                                }
+                            }
+                            .None => {}
+                        }
+                        nodes.push(EffectiveNode {
+                            name: try { it.str_or("name", "")? } catch { _ => "" }
+                            kind: try { it.str_or("kind", "")? } catch { _ => "" }
+                            version: try { it.str_or("version", "")? } catch { _ => "" }
+                            purl: try { it.str_or("purl", "")? } catch { _ => "" }
+                            source_url: ""
+                            commit: try { it.str_or("commit", "")? } catch { _ => "" }
+                            hash: try { it.str_or("hash", "")? } catch { _ => "" }
+                            path: try { it.str_or("path", "")? } catch { _ => "" }
+                            declared_caps_known: try { it.bool_or("declared_caps_known", false)? } catch { _ => false }
+                            declared_caps: (try { it.u64_or("declared_caps", 0u64)? } catch { _ => 0u64 }).to_u16()
+                            effective_caps: (try { it.u64_or("effective_caps", 0u64)? } catch { _ => 0u64 }).to_u16()
+                            allow_ffi: try { it.bool_or("allow_ffi", false)? } catch { _ => false }
+                            has_ffi: try { it.bool_or("has_ffi", false)? } catch { _ => false }
+                            uses_unsafe: try { it.bool_or("uses_unsafe", false)? } catch { _ => false }
+                            test_only: try { it.bool_or("test_only", false)? } catch { _ => false }
+                            unpinned: try { it.bool_or("unpinned", false)? } catch { _ => false }
+                            uses_unaudited_crypto: try { it.bool_or("uses_unaudited_crypto", false)? } catch { _ => false }
+                            uses_unaudited_tls: try { it.bool_or("uses_unaudited_tls", false)? } catch { _ => false }
+                            deps: deps
+                            grant_chain: try { it.str_or("grant_chain", "")? } catch { _ => "" }
+                        })
+                        continue(k + 1u64)
+                    }
+                    .None => break
+                }
+            }
+        }
+        .None => {}
+    }
+
+    match (try { root.opt_field("binaries")? } catch { _ => .None }) {
+        .Some(bc) => {
+            let cur = bc
+            loop (k: u64 = 0u64) {
+                if k >= 4096u64 { break }
+                match (try { cur.next_elem()? } catch { _ => .None }) {
+                    .Some(it) => {
+                        let imps: Vec<str> = []
+                        match (try { it.opt_field("imports")? } catch { _ => .None }) {
+                            .Some(ic) => {
+                                let icur = ic
+                                loop (j: u64 = 0u64) {
+                                    if j >= 4096u64 { break }
+                                    match (try { icur.next_elem()? } catch { _ => .None }) {
+                                        .Some(ie) => {
+                                            imps.push(try { ie.as_str()? } catch { _ => "" })
+                                            continue(j + 1u64)
+                                        }
+                                        .None => break
+                                    }
+                                }
+                            }
+                            .None => {}
+                        }
+                        binaries.push(BinInfo {
+                            path: try { it.str_or("path", "")? } catch { _ => "" }
+                            format: try { it.str_or("format", "")? } catch { _ => "" }
+                            arch: try { it.str_or("arch", "")? } catch { _ => "" }
+                            sha256: try { it.str_or("sha256", "")? } catch { _ => "" }
+                            size_bytes: try { it.u64_or("size_bytes", 0u64)? } catch { _ => 0u64 }
+                            imports: imps
+                            exports: []
+                            rpaths: []
+                            interp: try { it.str_or("interp", "")? } catch { _ => "" }
+                            min_glibc: try { it.str_or("min_glibc", "")? } catch { _ => "" }
+                            isa_note: ""
+                            has_rwx: try { it.bool_or("has_rwx", false)? } catch { _ => false }
+                            has_adhoc_sig: false
+                            is_signed: try { it.bool_or("is_signed", false)? } catch { _ => false }
+                            wasm_import_count: try { it.u64_or("wasm_import_count", 0u64)? } catch { _ => 0u64 }
+                            wasm_max_pages: .None
+                            warnings: []
+                        })
+                        continue(k + 1u64)
+                    }
+                    .None => break
+                }
+            }
+        }
+        .None => {}
+    }
+
+    match (try { root.opt_field("findings")? } catch { _ => .None }) {
+        .Some(fc) => {
+            let cur = fc
+            loop (k: u64 = 0u64) {
+                if k >= 16384u64 { break }
+                match (try { cur.next_elem()? } catch { _ => .None }) {
+                    .Some(it) => {
+                        let sev_s = try { it.str_or("severity", "info")? } catch { _ => "info" }
+                        let sev = parse_severity(sev_s) ?? .Info
+                        findings.push(Finding {
+                            rule_id: try { it.str_or("rule_id", "")? } catch { _ => "" }
+                            severity: sev
+                            component: try { it.str_or("component", "")? } catch { _ => "" }
+                            file: try { it.str_or("file", "")? } catch { _ => "" }
+                            line: try { it.u64_or("line", 1u64)? } catch { _ => 1u64 }
+                            message: try { it.str_or("message", "")? } catch { _ => "" }
+                            evidence: try { it.str_or("evidence", "")? } catch { _ => "" }
+                        })
+                        continue(k + 1u64)
+                    }
+                    .None => break
+                }
+            }
+        }
+        .None => {}
+    }
+
+    .Ok(ScanReport {
+        root_name: root_name
+        root_version: root_version
+        toolchain: toolchain
+        nodes: nodes
+        thorn_packages: []
+        thorn_sources: []
+        binaries: binaries
+        unaudited_hits: []
+        findings: findings
+        vex: []
+        total_effective_caps: total_caps
+        has_cycles: has_cycles
+        files_scanned: 0u64
+        bytes_scanned: 0u64
+        parse_warnings: []
+    })
+}
+
+pub fn emit_markdown_summary(report: ScanReport) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("# blood-sbom report: ${report.root_name}\n\n")
+    let tc = if report.toolchain.len() > 0u64 { report.toolchain.clone() } else { "unpinned" }
+    out.push_str("- **Toolchain:** $tc\n")
+    out.push_str("- **Components:** ${report.nodes.len()} (thorn: ${report.thorn_packages.len()}, binaries: ${report.binaries.len()})\n")
+    out.push_str("- **Effective non-test caps:** `${cap_summary(report.total_effective_caps)}`\n")
+    let cyc = if report.has_cycles { "yes" } else { "no" }
+    out.push_str("- **Cycles:** $cyc\n")
+    out.push_str("- **Findings:** ${report.findings.len()} | **VEX statements:** ${report.vex.len()}\n\n")
+
+    if report.findings.len() > 0u64 {
+        out.push_str("## Findings\n\n| Severity | Rule | Component | Location | Message |\n| --- | --- | --- | --- | --- |\n")
+        for f in report.findings {
+            let loc = if f.file.len() > 0u64 { "${f.file}:${f.line}" } else { "-" }
+            let msg = f.message.replace("|", "\\|")
+            out.push_str("| ${severity_str(f.severity)} | `${f.rule_id}` | `${f.component}` | `$loc` | $msg |\n")
+        }
+        out.push_str("\n")
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn emit_diff_json(diff: SnapshotDiff, pretty: bool) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(123u8)
+    push_kv_str(mut out, "base", diff.base_name.clone(), false)
+    push_kv_str(mut out, "head", diff.head_name.clone(), true)
+    push_kv_u64(mut out, "net_new_caps_count", diff.net_new_caps_count, true)
+    push_kv_key(mut out, "added_deps", true)
+    push_str_array(mut out, diff.added_deps.view_of())
+    push_kv_key(mut out, "removed_deps", true)
+    push_str_array(mut out, diff.removed_deps.view_of())
+    push_kv_key(mut out, "changed_versions", true)
+    push_str_array(mut out, diff.changed_versions.view_of())
+    push_kv_key(mut out, "widened_caps", true)
+    push_str_array(mut out, diff.widened_caps.view_of())
+    push_kv_key(mut out, "narrowed_caps", true)
+    push_str_array(mut out, diff.narrowed_caps.view_of())
+    push_kv_key(mut out, "new_ffi", true)
+    push_str_array(mut out, diff.new_ffi.view_of())
+    push_kv_key(mut out, "new_unaudited", true)
+    push_str_array(mut out, diff.new_unaudited.view_of())
+    push_kv_key(mut out, "new_binary_imports", true)
+    push_str_array(mut out, diff.new_binary_imports.view_of())
+    push_kv_key(mut out, "new_high_findings", true)
+    push_str_array(mut out, diff.new_high_findings.view_of())
+    out.push_byte(125u8)
+    let raw = std.text.from_utf8_lossy(out.view_of())
+    maybe_pretty(raw, pretty)
+}
+
+pub fn emit_diff_markdown(diff: SnapshotDiff) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("# blood-sbom diff: ${diff.base_name} -> ${diff.head_name}\n\n")
+    out.push_str("- **Net new capabilities:** ${diff.net_new_caps_count}\n")
+    out.push_str("- **Added deps:** ${diff.added_deps.len()} | **Removed deps:** ${diff.removed_deps.len()} | **Changed versions:** ${diff.changed_versions.len()}\n")
+    out.push_str("- **Widened caps:** ${diff.widened_caps.len()} | **New FFI:** ${diff.new_ffi.len()} | **New unaudited:** ${diff.new_unaudited.len()}\n")
+    out.push_str("- **New binary imports:** ${diff.new_binary_imports.len()} | **New high/critical findings:** ${diff.new_high_findings.len()}\n\n")
+    if diff.widened_caps.len() > 0u64 {
+        out.push_str("## Widened Capabilities\n")
+        for x in diff.widened_caps { out.push_str("- `$x`\n") }
+        out.push_str("\n")
+    }
+    if diff.added_deps.len() > 0u64 {
+        out.push_str("## Added Dependencies\n")
+        for x in diff.added_deps { out.push_str("- `$x`\n") }
+        out.push_str("\n")
+    }
+    if diff.new_ffi.len() > 0u64 {
+        out.push_str("## New FFI Exposure\n")
+        for x in diff.new_ffi { out.push_str("- `$x`\n") }
+        out.push_str("\n")
+    }
+    if diff.new_high_findings.len() > 0u64 {
+        out.push_str("## New High/Critical Findings\n")
+        for x in diff.new_high_findings { out.push_str("- $x\n") }
+        out.push_str("\n")
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn emit_mermaid(report: ScanReport) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("flowchart LR\n")
+    for node in report.nodes {
+        let id = safe_id(node.name.clone())
+        let caps = cap_summary(node.effective_caps)
+        let tag = if node.uses_unaudited_tls { " [UNAUDITED TLS]" }
+            else if node.uses_unaudited_crypto { " [UNAUDITED CRYPTO]" }
+            else if node.allow_ffi || node.has_ffi { " [FFI]" }
+            else { "" }
+        out.push_str("  n_$id[\"${node.name}\\ncaps:$caps$tag\"]\n")
+        for d in node.deps {
+            let did = safe_id(d)
+            out.push_str("  n_$id --> n_$did\n")
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn emit_dot(report: ScanReport) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("digraph blood_sbom {\n  rankdir=LR;\n")
+    for node in report.nodes {
+        let id = safe_id(node.name.clone())
+        let caps = cap_summary(node.effective_caps)
+        let color = if node.uses_unaudited_tls || node.allow_ffi { "red" }
+            else if node.uses_unaudited_crypto || node.has_ffi { "orange" }
+            else { "black" }
+        out.push_str("  \"$id\" [label=\"${node.name}\\n($caps)\" color=\"$color\"];\n")
+        for d in node.deps {
+            let did = safe_id(d)
+            out.push_str("  \"$id\" -> \"$did\";\n")
+        }
+    }
+    out.push_str("}\n")
+    std.text.from_utf8_lossy(out.view_of())
+}

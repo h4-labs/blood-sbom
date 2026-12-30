@@ -1,0 +1,393 @@
+// Canonical domain model for blood-sbom (pure, caps: []).
+// Covers manifests, lockfiles (package.lock & thorn.lock), capability graphs,
+// unaudited crypto/TLS exposure, binary inspection, advisories, and findings.
+
+pub const CAP_FS: u16 = 1u16
+pub const CAP_NET: u16 = 2u16
+pub const CAP_PROCESS: u16 = 4u16
+pub const CAP_ENV: u16 = 8u16
+pub const CAP_STDIO: u16 = 16u16
+pub const CAP_TTY: u16 = 32u16
+pub const CAP_CLOCK: u16 = 64u16
+pub const CAP_RANDOM: u16 = 128u16
+pub const CAP_DB: u16 = 256u16
+pub const CAP_SCHEDULER: u16 = 512u16
+pub const CAP_ALL: u16 = 1023u16
+
+/// Returns the bitmask for a Blood manifest capability atom (e.g. "Fs" or ".Fs").
+pub fn cap_bit(atom: str) -> u16 {
+    let clean = if atom.starts_with(".") {
+        atom[1..atom.len()].clone()
+    } else {
+        atom.clone()
+    }
+    match clean {
+        "Fs" => CAP_FS
+        "Net" => CAP_NET
+        "Process" => CAP_PROCESS
+        "Env" => CAP_ENV
+        "Stdio" => CAP_STDIO
+        "Tty" => CAP_TTY
+        "Clock" => CAP_CLOCK
+        "Random" => CAP_RANDOM
+        "Db" => CAP_DB
+        "Scheduler" => CAP_SCHEDULER
+        _ => 0u16
+    }
+}
+
+/// Converts a capability bitmask to sorted canonical atom names (no leading dot).
+pub fn cap_names(mask: u16) -> Vec<str> {
+    let out: Vec<str> = []
+    if (mask & CAP_CLOCK) != 0u16 { out.push("Clock") }
+    if (mask & CAP_DB) != 0u16 { out.push("Db") }
+    if (mask & CAP_ENV) != 0u16 { out.push("Env") }
+    if (mask & CAP_FS) != 0u16 { out.push("Fs") }
+    if (mask & CAP_NET) != 0u16 { out.push("Net") }
+    if (mask & CAP_PROCESS) != 0u16 { out.push("Process") }
+    if (mask & CAP_RANDOM) != 0u16 { out.push("Random") }
+    if (mask & CAP_SCHEDULER) != 0u16 { out.push("Scheduler") }
+    if (mask & CAP_STDIO) != 0u16 { out.push("Stdio") }
+    if (mask & CAP_TTY) != 0u16 { out.push("Tty") }
+    out
+}
+
+/// Formats a capability bitmask as a compact comma-separated string ("none" when 0).
+pub fn cap_summary(mask: u16) -> str {
+    let names = cap_names(mask)
+    if names.len() == 0 {
+        return "none"
+    }
+    std.text.join(names, ",")
+}
+
+@derive(Copy, Eq, Show)
+pub enum Severity {
+    Info
+    Low
+    Medium
+    High
+    Critical
+}
+
+pub fn severity_str(s: Severity) -> str {
+    match s {
+        .Info => "info"
+        .Low => "low"
+        .Medium => "medium"
+        .High => "high"
+        .Critical => "critical"
+    }
+}
+
+pub fn severity_rank(s: Severity) -> u8 {
+    match s {
+        .Info => 0u8
+        .Low => 1u8
+        .Medium => 2u8
+        .High => 3u8
+        .Critical => 4u8
+    }
+}
+
+pub fn sarif_level(s: Severity) -> str {
+    match s {
+        .Info => "note"
+        .Low => "note"
+        .Medium => "warning"
+        .High => "error"
+        .Critical => "error"
+    }
+}
+
+pub fn parse_severity(s: str) -> Option<Severity> {
+    let t = s.trim()
+    match t {
+        "info" => .Some(.Info)
+        "low" => .Some(.Low)
+        "medium" => .Some(.Medium)
+        "high" => .Some(.High)
+        "critical" => .Some(.Critical)
+        _ => .None
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum DepSourceKind {
+    Official
+    Git
+    Path
+    Workspace
+    Thorn
+    Binary
+}
+
+pub fn source_kind_str(k: DepSourceKind) -> str {
+    match k {
+        .Official => "blood"
+        .Git => "git"
+        .Path => "path"
+        .Workspace => "workspace"
+        .Thorn => "thorn"
+        .Binary => "binary"
+    }
+}
+
+@derive(Eq, Show)
+pub struct DepSpec {
+    pub name: str
+    pub source_kind: DepSourceKind
+    pub url: str
+    pub ref_name: str
+    pub rev: str
+    pub path: str
+    pub caps_declared: bool
+    pub caps_mask: u16
+    pub allow_ffi: bool
+    pub allow_callbacks: Vec<str>
+    pub test_only: bool
+}
+
+@derive(Eq, Show)
+pub struct GrantRule {
+    pub via: Vec<str>
+    pub target: str
+    pub caps_declared: bool
+    pub caps_mask: u16
+    pub allow_ffi: bool
+    pub allow_callbacks: Vec<str>
+}
+
+@derive(Eq, Show)
+pub struct PackageManifest {
+    pub name: str
+    pub version: str
+    pub entry: str
+    pub manifest_path: str
+    pub toolchain: str
+    pub caps_declared: bool
+    pub caps_mask: u16
+    pub test_caps_declared: bool
+    pub test_caps_mask: u16
+    pub has_ffi: bool
+    pub ffi_detail: str
+    pub deps: Vec<DepSpec>
+    pub test_deps: Vec<DepSpec>
+    pub grants: Vec<GrantRule>
+}
+
+@derive(Eq, Show)
+pub struct WorkspaceManifest {
+    pub members: Vec<str>
+    pub toolchain: str
+    pub grants: Vec<GrantRule>
+    pub path: str
+}
+
+@derive(Eq, Show)
+pub struct LockedDep {
+    pub name: str
+    pub url: str
+    pub version: str
+    pub ref_name: str
+    pub commit: str
+    pub hash: str
+    pub path: str
+    pub deps: Vec<str>
+    pub caps_declared: bool
+    pub caps_mask: u16
+    pub test_only: bool
+}
+
+@derive(Eq, Show)
+pub struct ThornPackage {
+    pub key: str
+    pub name: str
+    pub version: str
+    pub recipe: str
+    pub bundle: str
+    pub revision: str
+}
+
+@derive(Eq, Show)
+pub struct ThornSource {
+    pub url: str
+    pub sha256: str
+}
+
+@derive(Eq, Show)
+pub struct ThornLock {
+    pub schema_version: u64
+    pub packages: Vec<ThornPackage>
+    pub sources: Vec<ThornSource>
+    pub path: str
+}
+
+@derive(Eq, Show)
+pub struct UnauditedHit {
+    pub file: str
+    pub line: u64
+    pub module_name: str
+    pub category: str
+    pub detail: str
+}
+
+@derive(Eq, Show)
+pub struct BinInfo {
+    pub path: str
+    pub format: str
+    pub arch: str
+    pub sha256: str
+    pub size_bytes: u64
+    pub imports: Vec<str>
+    pub exports: Vec<str>
+    pub rpaths: Vec<str>
+    pub interp: str
+    pub min_glibc: str
+    pub isa_note: str
+    pub has_rwx: bool
+    pub has_adhoc_sig: bool
+    pub is_signed: bool
+    pub wasm_import_count: u64
+    pub wasm_max_pages: Option<u64>
+    pub warnings: Vec<str>
+}
+
+@derive(Eq, Show)
+pub struct EffectiveNode {
+    pub name: str
+    pub kind: str
+    pub version: str
+    pub purl: str
+    pub source_url: str
+    pub commit: str
+    pub hash: str
+    pub path: str
+    pub declared_caps_known: bool
+    pub declared_caps: u16
+    pub effective_caps: u16
+    pub allow_ffi: bool
+    pub has_ffi: bool
+    pub uses_unsafe: bool
+    pub test_only: bool
+    pub unpinned: bool
+    pub uses_unaudited_crypto: bool
+    pub uses_unaudited_tls: bool
+    pub deps: Vec<str>
+    pub grant_chain: str
+}
+
+@derive(Eq, Show)
+pub struct Finding {
+    pub rule_id: str
+    pub severity: Severity
+    pub message: str
+    pub component: str
+    pub file: str
+    pub line: u64
+    pub evidence: str
+}
+
+@derive(Eq, Show)
+pub struct Advisory {
+    pub id: str
+    pub source: str
+    pub package_name: str
+    pub affected_spec: str
+    pub fixed_version: str
+    pub summary: str
+}
+
+@derive(Eq, Show)
+pub struct VexStatement {
+    pub advisory_id: str
+    pub source: str
+    pub status: str
+    pub justification: str
+    pub impact_statement: str
+    pub product_ref: str
+    pub summary: str
+    pub fixed_version: str
+}
+
+@derive(Eq, Show)
+pub struct ScanBundle {
+    pub root_name: str
+    pub root_version: str
+    pub toolchain: str
+    pub workspace: Option<WorkspaceManifest>
+    pub packages: Vec<PackageManifest>
+    pub locked_deps: Vec<LockedDep>
+    pub thorn_locks: Vec<ThornLock>
+    pub binaries: Vec<BinInfo>
+    pub unaudited_hits: Vec<UnauditedHit>
+    pub advisories: Vec<Advisory>
+    pub parse_warnings: Vec<str>
+    pub files_scanned: u64
+    pub bytes_scanned: u64
+}
+
+@derive(Eq, Show)
+pub struct ScanReport {
+    pub root_name: str
+    pub root_version: str
+    pub toolchain: str
+    pub nodes: Vec<EffectiveNode>
+    pub thorn_packages: Vec<ThornPackage>
+    pub thorn_sources: Vec<ThornSource>
+    pub binaries: Vec<BinInfo>
+    pub unaudited_hits: Vec<UnauditedHit>
+    pub findings: Vec<Finding>
+    pub vex: Vec<VexStatement>
+    pub total_effective_caps: u16
+    pub has_cycles: bool
+    pub files_scanned: u64
+    pub bytes_scanned: u64
+    pub parse_warnings: Vec<str>
+}
+
+@derive(Eq, Show)
+pub struct SnapshotDiff {
+    pub base_name: str
+    pub head_name: str
+    pub added_deps: Vec<str>
+    pub removed_deps: Vec<str>
+    pub changed_versions: Vec<str>
+    pub widened_caps: Vec<str>
+    pub narrowed_caps: Vec<str>
+    pub new_ffi: Vec<str>
+    pub new_unaudited: Vec<str>
+    pub new_binary_imports: Vec<str>
+    pub new_high_findings: Vec<str>
+    pub net_new_caps_count: u64
+}
+
+pub fn empty_bundle(name: str) -> ScanBundle {
+    ScanBundle {
+        root_name: name.clone()
+        root_version: "0.0.0"
+        toolchain: ""
+        workspace: .None
+        packages: []
+        locked_deps: []
+        thorn_locks: []
+        binaries: []
+        unaudited_hits: []
+        advisories: []
+        parse_warnings: []
+        files_scanned: 0u64
+        bytes_scanned: 0u64
+    }
+}
+
+/// Counts how many distinct capability bits are set in `mask`.
+pub fn popcount_caps(mask: u16) -> u64 {
+    let count: u64 = 0u64
+    let m: u16 = mask & CAP_ALL
+    for i in 0..10u64 {
+        if ((m >> i.to_u16()) & 1u16) != 0u16 {
+            count += 1u64
+        }
+    }
+    count
+}

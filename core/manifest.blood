@@ -1,0 +1,724 @@
+// Deterministic, zero-panic parser for Blood `package.blood` and `workspace.blood` manifests.
+// Handles // comments, "..." escaped strings, r"..." raw strings, nested blocks/arrays
+// with bounded depth, Dep/Grant/Ffi records, and capability atom arrays.
+
+pub const MAX_PARSE_DEPTH: u64 = 32u64
+pub const MAX_TOKENS: u64 = 65536u64
+
+@derive(Copy, Eq, Show)
+pub enum TokKind {
+    Ident
+    Str
+    Atom
+    Num
+    LBrace
+    RBrace
+    LBracket
+    RBracket
+    Colon
+    Comma
+    Eq
+    Other
+}
+
+@derive(Eq, Show)
+pub struct Tok {
+    pub kind: TokKind
+    pub text: str
+    pub line: u64
+}
+
+fn is_ident_start(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 95u8
+}
+
+fn is_ident_cont(b: u8) -> bool {
+    is_ident_start(b) || (b >= 48u8 && b <= 57u8) || b == 45u8
+}
+
+/// Tokenizes Blood manifest/lockfile syntax (safe on arbitrary untrusted bytes).
+pub fn tokenize(src: str) -> Vec<Tok> {
+    let toks: Vec<Tok> = []
+    let n = src.len()
+    let i: u64 = 0u64
+    let line: u64 = 1u64
+    loop (i = 0u64, line = 1u64) {
+        if i >= n || toks.len() >= MAX_TOKENS { break }
+        let b = src.byte(i)
+        if b == 32u8 || b == 9u8 || b == 13u8 {
+            continue(i + 1u64, line)
+        }
+        if b == 10u8 {
+            continue(i + 1u64, line + 1u64)
+        }
+        // Line comment //
+        if b == 47u8 && i + 1u64 < n && src.byte(i + 1u64) == 47u8 {
+            let j: u64 = i + 2u64
+            while (j < n && src.byte(j) != 10u8) { j += 1u64 }
+            continue(j, line)
+        }
+        // Raw string r"..."
+        if b == 114u8 && i + 1u64 < n && src.byte(i + 1u64) == 34u8 {
+            let j: u64 = i + 2u64
+            let buf = std.bytes.Bytes.new()
+            let cur_line = line
+            while (j < n && src.byte(j) != 34u8) {
+                let c = src.byte(j)
+                if c == 10u8 { cur_line += 1u64 }
+                buf.push_byte(c)
+                j += 1u64
+            }
+            let txt = std.text.from_utf8_lossy(buf.view_of())
+            toks.push(Tok { kind: .Str, text: txt, line: line })
+            let next_i = if j < n { j + 1u64 } else { n }
+            continue(next_i, cur_line)
+        }
+        // Quoted string "..."
+        if b == 34u8 {
+            let j: u64 = i + 1u64
+            let buf = std.bytes.Bytes.new()
+            let cur_line = line
+            while (j < n && src.byte(j) != 34u8) {
+                let c = src.byte(j)
+                if c == 92u8 && j + 1u64 < n {
+                    let esc = src.byte(j + 1u64)
+                    match esc {
+                        110u8 => buf.push_byte(10u8)
+                        114u8 => buf.push_byte(13u8)
+                        116u8 => buf.push_byte(9u8)
+                        34u8 => buf.push_byte(34u8)
+                        92u8 => buf.push_byte(92u8)
+                        _ => buf.push_byte(esc)
+                    }
+                    j += 2u64
+                    continue
+                }
+                if c == 10u8 { cur_line += 1u64 }
+                buf.push_byte(c)
+                j += 1u64
+            }
+            let txt = std.text.from_utf8_lossy(buf.view_of())
+            toks.push(Tok { kind: .Str, text: txt, line: line })
+            let next_i = if j < n { j + 1u64 } else { n }
+            continue(next_i, cur_line)
+        }
+        // Atom .Ident
+        if b == 46u8 && i + 1u64 < n && is_ident_start(src.byte(i + 1u64)) {
+            let j: u64 = i + 2u64
+            while (j < n && is_ident_cont(src.byte(j))) { j += 1u64 }
+            let buf = std.bytes.Bytes.new()
+            for k in (i + 1u64)..j { buf.push_byte(src.byte(k)) }
+            let txt = std.text.from_utf8_lossy(buf.view_of())
+            toks.push(Tok { kind: .Atom, text: txt, line: line })
+            continue(j, line)
+        }
+        // Identifier
+        if is_ident_start(b) {
+            let j: u64 = i + 1u64
+            while (j < n && is_ident_cont(src.byte(j))) { j += 1u64 }
+            let buf = std.bytes.Bytes.new()
+            for k in i..j { buf.push_byte(src.byte(k)) }
+            let txt = std.text.from_utf8_lossy(buf.view_of())
+            toks.push(Tok { kind: .Ident, text: txt, line: line })
+            continue(j, line)
+        }
+        // Number
+        if b >= 48u8 && b <= 57u8 {
+            let j: u64 = i + 1u64
+            while (j < n && src.byte(j) >= 48u8 && src.byte(j) <= 57u8) { j += 1u64 }
+            let buf = std.bytes.Bytes.new()
+            for k in i..j { buf.push_byte(src.byte(k)) }
+            let txt = std.text.from_utf8_lossy(buf.view_of())
+            toks.push(Tok { kind: .Num, text: txt, line: line })
+            continue(j, line)
+        }
+        match b {
+            123u8 => toks.push(Tok { kind: .LBrace, text: "{", line: line })
+            125u8 => toks.push(Tok { kind: .RBrace, text: "}", line: line })
+            91u8 => toks.push(Tok { kind: .LBracket, text: "[", line: line })
+            93u8 => toks.push(Tok { kind: .RBracket, text: "]", line: line })
+            58u8 => toks.push(Tok { kind: .Colon, text: ":", line: line })
+            44u8 => toks.push(Tok { kind: .Comma, text: ",", line: line })
+            61u8 => toks.push(Tok { kind: .Eq, text: "=", line: line })
+            _ => {}
+        }
+        continue(i + 1u64, line)
+    }
+    toks
+}
+
+/// Skips balanced `{ ... }` or `[ ... ]` starting at `start`; returns index just after closing delim.
+pub fn skip_balanced(toks: [Tok], start: u64, open_k: TokKind, close_k: TokKind) -> u64 {
+    if start >= toks.len() || toks[start].kind != open_k {
+        return start
+    }
+    let depth: u64 = 0u64
+    let i: u64 = start
+    while (i < toks.len()) {
+        let k = toks[i].kind.clone()
+        if k == open_k {
+            depth += 1u64
+            if depth > MAX_PARSE_DEPTH + 16u64 { return toks.len() }
+        } else if k == close_k {
+            if depth <= 1u64 { return i + 1u64 }
+            depth -= 1u64
+        }
+        i += 1u64
+    }
+    toks.len()
+}
+
+/// Reads an array of `.Atom` capability tokens starting at `[`.
+pub fn parse_caps_array(toks: [Tok], start: u64) -> (u16, u64) {
+    if start >= toks.len() || toks[start].kind != .LBracket {
+        return (0u16, start)
+    }
+    let mask: u16 = 0u16
+    let i: u64 = start + 1u64
+    while (i < toks.len() && toks[i].kind != .RBracket) {
+        if toks[i].kind == .Atom || toks[i].kind == .Ident || toks[i].kind == .Str {
+            mask = mask | cap_bit(toks[i].text.clone())
+        }
+        i += 1u64
+    }
+    let next_i = if i < toks.len() { i + 1u64 } else { toks.len() }
+    (mask, next_i)
+}
+
+/// Reads an array of quoted strings starting at `[`.
+pub fn parse_str_array(toks: [Tok], start: u64) -> (Vec<str>, u64) {
+    let out: Vec<str> = []
+    if start >= toks.len() || toks[start].kind != .LBracket {
+        return (out, start)
+    }
+    let i: u64 = start + 1u64
+    while (i < toks.len() && toks[i].kind != .RBracket) {
+        if toks[i].kind == .Str || toks[i].kind == .Ident {
+            out.push(toks[i].text.clone())
+        }
+        i += 1u64
+    }
+    let next_i = if i < toks.len() { i + 1u64 } else { toks.len() }
+    (out, next_i)
+}
+
+fn parse_bool_val(toks: [Tok], i: u64) -> (bool, u64) {
+    if i < toks.len() && toks[i].kind == .Ident {
+        if toks[i].text == "true" { return (true, i + 1u64) }
+        if toks[i].text == "false" { return (false, i + 1u64) }
+    }
+    (false, i)
+}
+
+fn parse_dep_record(toks: [Tok], brace_pos: u64, test_only: bool) -> (DepSpec, u64) {
+    let name = ""
+    let source_kind: DepSourceKind = .Workspace
+    let url = ""
+    let ref_name = ""
+    let rev = ""
+    let path = ""
+    let caps_declared = false
+    let caps_mask: u16 = 0u16
+    let allow_ffi = false
+    let allow_callbacks: Vec<str> = []
+
+    let end = skip_balanced(toks, brace_pos, .LBrace, .RBrace)
+    let i: u64 = brace_pos + 1u64
+    while (i < end && i < toks.len()) {
+        if toks[i].kind == .RBrace { break }
+        if toks[i].kind == .Ident && i + 1u64 < end && toks[i + 1u64].kind == .Colon {
+            let field = toks[i].text.clone()
+            let vpos = i + 2u64
+            match field {
+                "name" => {
+                    if vpos < end && toks[vpos].kind == .Str {
+                        name = toks[vpos].text.clone()
+                        i = vpos + 1u64
+                        continue
+                    }
+                }
+                "source" => {
+                    if vpos < end && toks[vpos].kind == .Atom {
+                        let kind = toks[vpos].text.clone()
+                        match kind {
+                            "Blood" => {
+                                source_kind = .Official
+                                i = vpos + 1u64
+                                continue
+                            }
+                            "Path" => {
+                                source_kind = .Path
+                                if vpos + 1u64 < end && toks[vpos + 1u64].kind == .LBrace {
+                                    let sub_end = skip_balanced(toks, vpos + 1u64, .LBrace, .RBrace)
+                                    let j: u64 = vpos + 2u64
+                                    while (j + 2u64 < sub_end) {
+                                        if toks[j].kind == .Ident && toks[j].text == "path" && toks[j + 1u64].kind == .Colon && toks[j + 2u64].kind == .Str {
+                                            path = toks[j + 2u64].text.clone()
+                                            j += 3u64
+                                            continue
+                                        }
+                                        j += 1u64
+                                    }
+                                    i = sub_end
+                                    continue
+                                }
+                            }
+                            "Git" => {
+                                source_kind = .Git
+                                if vpos + 1u64 < end && toks[vpos + 1u64].kind == .LBrace {
+                                    let sub_end = skip_balanced(toks, vpos + 1u64, .LBrace, .RBrace)
+                                    let j: u64 = vpos + 2u64
+                                    while (j + 2u64 < sub_end) {
+                                        if toks[j].kind == .Ident && toks[j + 1u64].kind == .Colon {
+                                            let k = toks[j].text.clone()
+                                            if toks[j + 2u64].kind == .Str {
+                                                let val = toks[j + 2u64].text.clone()
+                                                match k {
+                                                    "url" => url = val
+                                                    "tag" => ref_name = val
+                                                    "branch" => ref_name = "branch:$val"
+                                                    "rev" => rev = val
+                                                    "path" => path = val
+                                                    _ => {}
+                                                }
+                                                j += 3u64
+                                                continue
+                                            }
+                                        }
+                                        j += 1u64
+                                    }
+                                    i = sub_end
+                                    continue
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                "caps" => {
+                    if vpos < end && toks[vpos].kind == .LBracket {
+                        let (m, next_i) = parse_caps_array(toks, vpos)
+                        caps_declared = true
+                        caps_mask = m
+                        i = next_i
+                        continue
+                    }
+                }
+                "allow_ffi" => {
+                    let (b, next_i) = parse_bool_val(toks, vpos)
+                    allow_ffi = b
+                    i = next_i
+                    continue
+                }
+                "allow_callbacks" => {
+                    if vpos < end && toks[vpos].kind == .LBracket {
+                        let (cbs, next_i) = parse_str_array(toks, vpos)
+                        allow_callbacks = cbs
+                        i = next_i
+                        continue
+                    }
+                }
+                _ => {
+                    if vpos < end && toks[vpos].kind == .LBrace {
+                        i = skip_balanced(toks, vpos, .LBrace, .RBrace)
+                        continue
+                    }
+                    if vpos < end && toks[vpos].kind == .LBracket {
+                        i = skip_balanced(toks, vpos, .LBracket, .RBracket)
+                        continue
+                    }
+                }
+            }
+            i = vpos + 1u64
+            continue
+        }
+        i += 1u64
+    }
+    let dep = DepSpec {
+        name: name
+        source_kind: source_kind
+        url: url
+        ref_name: ref_name
+        rev: rev
+        path: path
+        caps_declared: caps_declared
+        caps_mask: caps_mask
+        allow_ffi: allow_ffi
+        allow_callbacks: allow_callbacks
+        test_only: test_only
+    }
+    (dep, end)
+}
+
+fn parse_grant_record(toks: [Tok], brace_pos: u64) -> (GrantRule, u64) {
+    let via: Vec<str> = []
+    let caps_declared = false
+    let caps_mask: u16 = 0u16
+    let allow_ffi = false
+    let allow_callbacks: Vec<str> = []
+
+    let end = skip_balanced(toks, brace_pos, .LBrace, .RBrace)
+    let i: u64 = brace_pos + 1u64
+    while (i < end && i < toks.len()) {
+        if toks[i].kind == .RBrace { break }
+        if toks[i].kind == .Ident && i + 1u64 < end && toks[i + 1u64].kind == .Colon {
+            let field = toks[i].text.clone()
+            let vpos = i + 2u64
+            match field {
+                "via" => {
+                    if vpos < end && toks[vpos].kind == .LBracket {
+                        let (xs, next_i) = parse_str_array(toks, vpos)
+                        via = xs
+                        i = next_i
+                        continue
+                    }
+                }
+                "caps" => {
+                    if vpos < end && toks[vpos].kind == .LBracket {
+                        let (m, next_i) = parse_caps_array(toks, vpos)
+                        caps_declared = true
+                        caps_mask = m
+                        i = next_i
+                        continue
+                    }
+                }
+                "allow_ffi" => {
+                    let (b, next_i) = parse_bool_val(toks, vpos)
+                    allow_ffi = b
+                    i = next_i
+                    continue
+                }
+                "allow_callbacks" => {
+                    if vpos < end && toks[vpos].kind == .LBracket {
+                        let (cbs, next_i) = parse_str_array(toks, vpos)
+                        allow_callbacks = cbs
+                        i = next_i
+                        continue
+                    }
+                }
+                _ => {
+                    if vpos < end && toks[vpos].kind == .LBrace {
+                        i = skip_balanced(toks, vpos, .LBrace, .RBrace)
+                        continue
+                    }
+                    if vpos < end && toks[vpos].kind == .LBracket {
+                        i = skip_balanced(toks, vpos, .LBracket, .RBracket)
+                        continue
+                    }
+                }
+            }
+            i = vpos + 1u64
+            continue
+        }
+        i += 1u64
+    }
+    let target = if via.len() > 0u64 { via[via.len() - 1u64].clone() } else { "" }
+    let g = GrantRule {
+        via: via
+        target: target
+        caps_declared: caps_declared
+        caps_mask: caps_mask
+        allow_ffi: allow_ffi
+        allow_callbacks: allow_callbacks
+    }
+    (g, end)
+}
+
+fn parse_deps_array(toks: [Tok], start: u64, test_only: bool) -> (Vec<DepSpec>, u64) {
+    let out: Vec<DepSpec> = []
+    if start >= toks.len() || toks[start].kind != .LBracket {
+        return (out, start)
+    }
+    let end = skip_balanced(toks, start, .LBracket, .RBracket)
+    let i: u64 = start + 1u64
+    while (i < end && i < toks.len()) {
+        if toks[i].kind == .Ident && toks[i].text == "Dep" && i + 1u64 < end && toks[i + 1u64].kind == .LBrace {
+            let (dep, next_i) = parse_dep_record(toks, i + 1u64, test_only)
+            if dep.name.len() > 0u64 {
+                out.push(dep)
+            }
+            i = next_i
+            continue
+        }
+        if toks[i].kind == .LBrace {
+            let (dep, next_i) = parse_dep_record(toks, i, test_only)
+            if dep.name.len() > 0u64 {
+                out.push(dep)
+            }
+            i = next_i
+            continue
+        }
+        i += 1u64
+    }
+    (out, end)
+}
+
+fn parse_grants_array(toks: [Tok], start: u64) -> (Vec<GrantRule>, u64) {
+    let out: Vec<GrantRule> = []
+    if start >= toks.len() || toks[start].kind != .LBracket {
+        return (out, start)
+    }
+    let end = skip_balanced(toks, start, .LBracket, .RBracket)
+    let i: u64 = start + 1u64
+    while (i < end && i < toks.len()) {
+        if toks[i].kind == .Ident && toks[i].text == "Grant" && i + 1u64 < end && toks[i + 1u64].kind == .LBrace {
+            let (g, next_i) = parse_grant_record(toks, i + 1u64)
+            if g.target.len() > 0u64 {
+                out.push(g)
+            }
+            i = next_i
+            continue
+        }
+        if toks[i].kind == .LBrace {
+            let (g, next_i) = parse_grant_record(toks, i)
+            if g.target.len() > 0u64 {
+                out.push(g)
+            }
+            i = next_i
+            continue
+        }
+        i += 1u64
+    }
+    (out, end)
+}
+
+/// Parses a `package.blood` manifest string into `PackageManifest`.
+pub fn parse_package_manifest(src: str, manifest_path: str) -> Option<PackageManifest> {
+    let toks = tokenize(src)
+    let start: u64 = 0u64
+    let found = false
+    for idx in 0..toks.len() {
+        if toks[idx].kind == .Ident && toks[idx].text == "Package" && idx + 1u64 < toks.len() && toks[idx + 1u64].kind == .LBrace {
+            start = idx + 1u64
+            found = true
+            break
+        }
+    }
+    if !found {
+        return .None
+    }
+    let name = ""
+    let version = ""
+    let entry = ""
+    let toolchain = ""
+    let caps_declared = false
+    let caps_mask: u16 = 0u16
+    let test_caps_declared = false
+    let test_caps_mask: u16 = 0u16
+    let has_ffi = false
+    let ffi_detail = ""
+    let deps: Vec<DepSpec> = []
+    let test_deps: Vec<DepSpec> = []
+    let grants: Vec<GrantRule> = []
+
+    let end = skip_balanced(toks, start, .LBrace, .RBrace)
+    let i: u64 = start + 1u64
+    while (i < end && i < toks.len()) {
+        if toks[i].kind == .RBrace { break }
+        if toks[i].kind == .Ident && i + 1u64 < end && toks[i + 1u64].kind == .Colon {
+            let field = toks[i].text.clone()
+            let vpos = i + 2u64
+            match field {
+                "name" => {
+                    if vpos < end && toks[vpos].kind == .Str { name = toks[vpos].text.clone(); i = vpos + 1u64; continue }
+                }
+                "version" => {
+                    if vpos < end && toks[vpos].kind == .Str { version = toks[vpos].text.clone(); i = vpos + 1u64; continue }
+                }
+                "entry" => {
+                    if vpos < end && toks[vpos].kind == .Str { entry = toks[vpos].text.clone(); i = vpos + 1u64; continue }
+                }
+                "toolchain" => {
+                    if vpos < end && toks[vpos].kind == .Str { toolchain = toks[vpos].text.clone(); i = vpos + 1u64; continue }
+                }
+                "caps" => {
+                    if vpos < end && toks[vpos].kind == .LBracket {
+                        let (m, next_i) = parse_caps_array(toks, vpos)
+                        caps_declared = true
+                        caps_mask = m
+                        i = next_i
+                        continue
+                    }
+                }
+                "test_caps" => {
+                    if vpos < end && toks[vpos].kind == .LBracket {
+                        let (m, next_i) = parse_caps_array(toks, vpos)
+                        test_caps_declared = true
+                        test_caps_mask = m
+                        i = next_i
+                        continue
+                    }
+                }
+                "ffi" => {
+                    has_ffi = true
+                    if vpos < end && toks[vpos].kind == .LBrace {
+                        let ffi_end = skip_balanced(toks, vpos, .LBrace, .RBrace)
+                        let has_c = false
+                        let fj = vpos + 1u64
+                        while (fj < ffi_end) {
+                            if toks[fj].kind == .Ident && (toks[fj].text == "c_sources" || toks[fj].text == "libs" || toks[fj].text == "common" || toks[fj].text == "linux" || toks[fj].text == "macos" || toks[fj].text == "windows" || toks[fj].text == "archives" || toks[fj].text == "links") {
+                                has_c = true
+                            }
+                            fj += 1u64
+                        }
+                        ffi_detail = if has_c { "native_c_link" } else { "abi_symbols_only" }
+                        i = ffi_end
+                        continue
+                    }
+                    if vpos < end && toks[vpos].kind == .Ident && vpos + 1u64 < end && toks[vpos + 1u64].kind == .LBrace {
+                        let ffi_end = skip_balanced(toks, vpos + 1u64, .LBrace, .RBrace)
+                        let has_c = false
+                        let fj = vpos + 2u64
+                        while (fj < ffi_end) {
+                            if toks[fj].kind == .Ident && (toks[fj].text == "c_sources" || toks[fj].text == "libs" || toks[fj].text == "common" || toks[fj].text == "linux" || toks[fj].text == "macos" || toks[fj].text == "windows" || toks[fj].text == "archives" || toks[fj].text == "links") {
+                                has_c = true
+                            }
+                            fj += 1u64
+                        }
+                        ffi_detail = if has_c { "native_c_link" } else { "abi_symbols_only" }
+                        i = ffi_end
+                        continue
+                    }
+                    if vpos < end && toks[vpos].kind == .LBracket {
+                        ffi_detail = "declared_ffi_list"
+                        i = skip_balanced(toks, vpos, .LBracket, .RBracket)
+                        continue
+                    }
+                }
+                "deps" => {
+                    if vpos < end && toks[vpos].kind == .LBracket {
+                        let (ds, next_i) = parse_deps_array(toks, vpos, false)
+                        deps = ds
+                        i = next_i
+                        continue
+                    }
+                }
+                "test_deps" => {
+                    if vpos < end && toks[vpos].kind == .LBracket {
+                        let (ds, next_i) = parse_deps_array(toks, vpos, true)
+                        test_deps = ds
+                        i = next_i
+                        continue
+                    }
+                }
+                "grants" => {
+                    if vpos < end && toks[vpos].kind == .LBracket {
+                        let (gs, next_i) = parse_grants_array(toks, vpos)
+                        grants = gs
+                        i = next_i
+                        continue
+                    }
+                }
+                _ => {
+                    if vpos < end && toks[vpos].kind == .LBrace {
+                        i = skip_balanced(toks, vpos, .LBrace, .RBrace)
+                        continue
+                    }
+                    if vpos < end && toks[vpos].kind == .LBracket {
+                        i = skip_balanced(toks, vpos, .LBracket, .RBracket)
+                        continue
+                    }
+                    if vpos < end && toks[vpos].kind == .Ident && vpos + 1u64 < end && toks[vpos + 1u64].kind == .LBrace {
+                        i = skip_balanced(toks, vpos + 1u64, .LBrace, .RBrace)
+                        continue
+                    }
+                }
+            }
+            i = vpos + 1u64
+            continue
+        }
+        i += 1u64
+    }
+    if name.len() == 0u64 {
+        return .None
+    }
+    .Some(PackageManifest {
+        name: name
+        version: version
+        entry: entry
+        manifest_path: manifest_path.clone()
+        toolchain: toolchain
+        caps_declared: caps_declared
+        caps_mask: caps_mask
+        test_caps_declared: test_caps_declared
+        test_caps_mask: test_caps_mask
+        has_ffi: has_ffi
+        ffi_detail: ffi_detail
+        deps: deps
+        test_deps: test_deps
+        grants: grants
+    })
+}
+
+/// Parses a `workspace.blood` manifest string into `WorkspaceManifest`.
+pub fn parse_workspace_manifest(src: str, ws_path: str) -> Option<WorkspaceManifest> {
+    let toks = tokenize(src)
+    let start: u64 = 0u64
+    let found = false
+    for idx in 0..toks.len() {
+        if toks[idx].kind == .Ident && toks[idx].text == "Workspace" && idx + 1u64 < toks.len() && toks[idx + 1u64].kind == .LBrace {
+            start = idx + 1u64
+            found = true
+            break
+        }
+    }
+    if !found {
+        return .None
+    }
+    let members: Vec<str> = []
+    let toolchain = ""
+    let grants: Vec<GrantRule> = []
+    let end = skip_balanced(toks, start, .LBrace, .RBrace)
+    let i: u64 = start + 1u64
+    while (i < end && i < toks.len()) {
+        if toks[i].kind == .RBrace { break }
+        if toks[i].kind == .Ident && i + 1u64 < end && toks[i + 1u64].kind == .Colon {
+            let field = toks[i].text.clone()
+            let vpos = i + 2u64
+            match field {
+                "members" => {
+                    if vpos < end && toks[vpos].kind == .LBracket {
+                        let (ms, next_i) = parse_str_array(toks, vpos)
+                        members = ms
+                        i = next_i
+                        continue
+                    }
+                }
+                "toolchain" => {
+                    if vpos < end && toks[vpos].kind == .Str {
+                        toolchain = toks[vpos].text.clone()
+                        i = vpos + 1u64
+                        continue
+                    }
+                }
+                "grants" => {
+                    if vpos < end && toks[vpos].kind == .LBracket {
+                        let (gs, next_i) = parse_grants_array(toks, vpos)
+                        grants = gs
+                        i = next_i
+                        continue
+                    }
+                }
+                _ => {
+                    if vpos < end && toks[vpos].kind == .LBrace {
+                        i = skip_balanced(toks, vpos, .LBrace, .RBrace)
+                        continue
+                    }
+                    if vpos < end && toks[vpos].kind == .LBracket {
+                        i = skip_balanced(toks, vpos, .LBracket, .RBracket)
+                        continue
+                    }
+                }
+            }
+            i = vpos + 1u64
+            continue
+        }
+        i += 1u64
+    }
+    .Some(WorkspaceManifest {
+        members: members
+        toolchain: toolchain
+        grants: grants
+        path: ws_path.clone()
+    })
+}

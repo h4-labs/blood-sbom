@@ -1,0 +1,155 @@
+// Exact SemVer parsing and advisory range matching (pure, caps: []).
+// Supports: <=, <, >=, >, =, ==, ^, ~, comma-separated AND clauses, and plain versions.
+
+@derive(Eq, Show)
+pub struct SemVer {
+    pub major: u64
+    pub minor: u64
+    pub patch: u64
+    pub pre: str
+}
+
+/// Parses "X.Y.Z(-pre)(+build)" with optional leading "v".
+pub fn parse_semver(raw: str) -> Option<SemVer> {
+    let s0 = raw.trim()
+    let s = if s0.starts_with("v") || s0.starts_with("V") {
+        s0[1..s0.len()].clone()
+    } else {
+        s0
+    }
+    if s.len() == 0u64 || s.len() > 128u64 {
+        return .None
+    }
+    // Strip build metadata (+...)
+    let no_build = match (try s.find("+")) {
+        .Ok(idx) => s[0..idx].clone()
+        .Err(_) => s
+    }
+    // Split prerelease (-...)
+    let (core, pre) = match (try no_build.find("-")) {
+        .Ok(idx) => (no_build[0..idx].clone(), no_build[idx + 1u64..no_build.len()].clone())
+        .Err(_) => (no_build, "")
+    }
+    let parts = core.split(".")
+    if parts.len() < 2u64 || parts.len() > 3u64 {
+        return .None
+    }
+    let major = std.num.parse_u64(parts[0]) ?? return .None
+    let minor = std.num.parse_u64(parts[1]) ?? return .None
+    let patch = if parts.len() == 3u64 {
+        std.num.parse_u64(parts[2]) ?? return .None
+    } else {
+        0u64
+    }
+    // Reject empty prerelease after '-'
+    if core.len() + 1u64 <= raw.len() && pre.len() == 0u64 && raw.contains("-") {
+        // Check if '-' was before '+'
+        match (try raw.find("-")) {
+            .Ok(di) => {
+                match (try raw.find("+")) {
+                    .Ok(pi) => if di < pi { return .None }
+                    .Err(_) => return .None
+                }
+            }
+            .Err(_) => {}
+        }
+    }
+    .Some(SemVer { major: major, minor: minor, patch: patch, pre: pre })
+}
+
+/// Compares two SemVer values (-1 if a < b, 0 if equal, 1 if a > b).
+pub fn cmp_semver(a: SemVer, b: SemVer) -> i64 {
+    if a.major < b.major { return -1i64 }
+    if a.major > b.major { return 1i64 }
+    if a.minor < b.minor { return -1i64 }
+    if a.minor > b.minor { return 1i64 }
+    if a.patch < b.patch { return -1i64 }
+    if a.patch > b.patch { return 1i64 }
+    if a.pre.len() == 0u64 && b.pre.len() == 0u64 { return 0i64 }
+    if a.pre.len() == 0u64 { return 1i64 }
+    if b.pre.len() == 0u64 { return -1i64 }
+    if a.pre == b.pre { return 0i64 }
+    if a.pre < b.pre { -1i64 } else { 1i64 }
+}
+
+/// Evaluates one comparator clause against `ver`.
+fn match_clause(ver: SemVer, clause_raw: str) -> bool {
+    let c = clause_raw.trim()
+    if c.len() == 0u64 || c == "*" {
+        return true
+    }
+    if c.starts_with("<=") {
+        let rhs = parse_semver(c[2..c.len()].clone()) ?? return false
+        return cmp_semver(ver, rhs) <= 0i64
+    }
+    if c.starts_with(">=") {
+        let rhs = parse_semver(c[2..c.len()].clone()) ?? return false
+        return cmp_semver(ver, rhs) >= 0i64
+    }
+    if c.starts_with("==") {
+        let rhs = parse_semver(c[2..c.len()].clone()) ?? return false
+        return cmp_semver(ver, rhs) == 0i64
+    }
+    if c.starts_with("<") {
+        let rhs = parse_semver(c[1..c.len()].clone()) ?? return false
+        return cmp_semver(ver, rhs) < 0i64
+    }
+    if c.starts_with(">") {
+        let rhs = parse_semver(c[1..c.len()].clone()) ?? return false
+        return cmp_semver(ver, rhs) > 0i64
+    }
+    if c.starts_with("=") {
+        let rhs = parse_semver(c[1..c.len()].clone()) ?? return false
+        return cmp_semver(ver, rhs) == 0i64
+    }
+    if c.starts_with("^") {
+        let lo = parse_semver(c[1..c.len()].clone()) ?? return false
+        if cmp_semver(ver, lo) < 0i64 { return false }
+        let hi = if lo.major > 0u64 {
+            SemVer { major: lo.major + 1u64, minor: 0u64, patch: 0u64, pre: "" }
+        } else if lo.minor > 0u64 {
+            SemVer { major: 0u64, minor: lo.minor + 1u64, patch: 0u64, pre: "" }
+        } else {
+            SemVer { major: 0u64, minor: 0u64, patch: lo.patch + 1u64, pre: "" }
+        }
+        return cmp_semver(ver, hi) < 0i64
+    }
+    if c.starts_with("~") {
+        let lo = parse_semver(c[1..c.len()].clone()) ?? return false
+        if cmp_semver(ver, lo) < 0i64 { return false }
+        let hi = SemVer { major: lo.major, minor: lo.minor + 1u64, patch: 0u64, pre: "" }
+        return cmp_semver(ver, hi) < 0i64
+    }
+    match parse_semver(c) {
+        .Some(rhs) => cmp_semver(ver, rhs) == 0i64
+        .None => false
+    }
+}
+
+/// Evaluates an advisory version expression supporting "||" OR groups and "," AND clauses.
+pub fn version_matches_spec(ver_str: str, spec_raw: str) -> bool {
+    let ver = parse_semver(ver_str) ?? return false
+    let spec = spec_raw.trim()
+    if spec.len() == 0u64 {
+        return false
+    }
+    let or_groups = spec.split("||")
+    for g in or_groups {
+        let clauses = g.split(",")
+        let all_ok = true
+        let saw_any = false
+        for cl in clauses {
+            let trimmed = cl.trim()
+            if trimmed.len() == 0u64 { continue }
+            saw_any = true
+            if !match_clause(ver, trimmed) {
+                all_ok = false
+                break
+            }
+        }
+        if saw_any && all_ok {
+            return true
+        }
+    }
+    false
+}

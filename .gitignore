@@ -1,0 +1,14 @@
+.blood/
+target/
+*.profdata
+*.profraw
+*.o
+*.a
+blood-sbom
+blood-sbom.exe
+out/
+tmp/
+.tear-failures/
+__pycache__/
+*.pyc
+web/blood-sbom.wasm

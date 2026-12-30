@@ -1,0 +1,337 @@
+// Comprehensive unit, invariant, and property-based tests for blood_sbom_core (test_caps: []).
+
+test "cap_bit and canonical summary" {
+    assert cap_bit(".Fs") == CAP_FS
+    assert cap_bit("Net") == CAP_NET
+    assert cap_bit("Process") == CAP_PROCESS
+    assert cap_bit("Unknown") == 0u16
+    assert cap_summary(0u16) == "none"
+    assert cap_summary(CAP_FS | CAP_STDIO | CAP_ENV) == "Env,Fs,Stdio"
+    assert popcount_caps(CAP_ALL) == 10u64
+    assert popcount_caps(CAP_FS | CAP_NET) == 2u64
+}
+
+test "semver parsing and range evaluation" {
+    let a = parse_semver("v0.0.23") ?? { assert false; return }
+    let b = parse_semver("0.0.26") ?? { assert false; return }
+    let pre = parse_semver("1.0.0-alpha.1") ?? { assert false; return }
+    let rel = parse_semver("1.0.0") ?? { assert false; return }
+    assert cmp_semver(a, b) < 0i64
+    assert cmp_semver(pre, rel) < 0i64
+    assert cmp_semver(b, b) == 0i64
+
+    assert version_matches_spec("0.0.22", "<= 0.0.23")
+    assert version_matches_spec("0.0.23", "<= 0.0.23")
+    assert !version_matches_spec("0.0.24", "<= 0.0.23")
+    assert !version_matches_spec("0.0.26", "<= 0.0.23")
+    assert version_matches_spec("1.4.2", "^1.2.0")
+    assert !version_matches_spec("2.0.0", "^1.2.0")
+    assert version_matches_spec("0.2.5", "~0.2.1")
+    assert !version_matches_spec("0.3.0", "~0.2.1")
+    assert version_matches_spec("1.5.0", ">=1.0.0, <2.0.0 || >=3.0.0")
+    assert version_matches_spec("3.1.0", ">=1.0.0, <2.0.0 || >=3.0.0")
+    assert !version_matches_spec("2.5.0", ">=1.0.0, <2.0.0 || >=3.0.0")
+    assert !version_matches_spec("not-a-ver", "<= 1.0.0")
+}
+
+test "package.blood and workspace.blood parsing" {
+    let pkg_src = """
+// Leading comment
+Package {
+    name: "demo_app"
+    version: "1.2.3"
+    entry: "main"
+    toolchain: "0.0.26"
+    deps: [
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Net] }
+        Dep { name: "evil", source: .Git { url: "https://github.com/org/evil.git", branch: "main", path: "sub" }, allow_ffi: true, allow_callbacks: ["cb_a"] }
+    ]
+    caps: [.Fs, .Stdio]
+    test_caps: [.Fs, .Stdio, .Env]
+}
+"""
+    let pm = parse_package_manifest(pkg_src, "package.blood") ?? { assert false; return }
+    assert pm.name == "demo_app"
+    assert pm.version == "1.2.3"
+    assert pm.toolchain == "0.0.26"
+    assert pm.caps_declared
+    assert pm.caps_mask == (CAP_FS | CAP_STDIO)
+    assert pm.deps.len() == 2u64
+    assert pm.deps[0].source_kind == .Official
+    assert pm.deps[0].caps_mask == (CAP_CLOCK | CAP_NET)
+    assert pm.deps[1].source_kind == .Git
+    assert pm.deps[1].allow_ffi
+    assert pm.deps[1].ref_name == "branch:main"
+    assert pm.deps[1].allow_callbacks.len() == 1u64
+
+    let ws_src = """
+Workspace {
+    members: ["core", "cli"]
+    toolchain: "0.0.26"
+    grants: [
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net], allow_ffi: true }
+    ]
+}
+"""
+    let ws = parse_workspace_manifest(ws_src, "workspace.blood") ?? { assert false; return }
+    assert ws.toolchain == "0.0.26"
+    assert ws.members.len() == 2u64
+    assert ws.grants.len() == 1u64
+    assert ws.grants[0].target == "tls.io"
+    assert ws.grants[0].allow_ffi
+    assert ws.grants[0].caps_mask == (CAP_FS | CAP_NET)
+}
+
+test "package.lock and thorn.lock real schemas" {
+    let pl_src = """
+Lock {
+  deps: [
+    LockedDep {
+      name: "http"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.25"
+      commit: "427981f4d5a53da52eaa1f70b75170bd23c2de46"
+      hash: "blake3:3b9ff866b1360c009a7e267d965ff1ec76434ab76fa3a07d026cbb3b4ef9ee95"
+      path: "pkg/http"
+      deps: ["tls", "tls.io"]
+      caps: [.Clock, .Fs, .Net]
+    }
+    LockedDep {
+      name: "tls.io"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      commit: "427981f4d5a53da52eaa1f70b75170bd23c2de46"
+      hash: "blake3:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      path: "pkg/tls/io"
+      caps: [.Fs, .Net]
+    }
+  ]
+}
+"""
+    let lds = parse_package_lock(pl_src)
+    assert lds.len() == 2u64
+    assert lds[0].name == "http"
+    assert lds[0].deps.len() == 2u64
+    assert lds[0].caps_mask == (CAP_CLOCK | CAP_FS | CAP_NET)
+
+    let tl_src = """
+{
+  "version": 1,
+  "imports": {},
+  "packages": {
+    "registry:456ac306b72ccbf67c4f98130e4217970f8914496dadd21b4f1de9074da4e7be:libc": {
+      "recipe": "default.js",
+      "bundle": "d20201272c06e2aa77c589f91df2f603f5d3dd653b898101852ace92488d8b02",
+      "revision": "6d30af600021047fe33e02c1ac7bc3587bd839d2",
+      "version": "2.36"
+    }
+  },
+  "sources": {
+    "https://example.com/tool.tar.gz": "1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8"
+  }
+}
+"""
+    match parse_thorn_lock(tl_src, "thorn.lock") {
+        .Ok(tl) => {
+            assert tl.schema_version == 1u64
+            assert tl.packages.len() == 1u64
+            assert tl.packages[0].name == "libc"
+            assert tl.packages[0].version == "2.36"
+            assert tl.sources.len() == 1u64
+        }
+        .Err(_) => assert false
+    }
+}
+
+test "unaudited source scanner ignores comments and strings" {
+    let src = """
+// std.Unsafe and std.crypto and TlsHandshake in a comment
+let msg = "std.Unsafe std.crypto TlsHandshake std.os.Libc"
+let ok = 42
+"""
+    let clean = scan_blood_source(src, "safe.blood")
+    assert clean.len() == 0u64
+
+    let risky = """
+fn bad() {
+    let x = std.crypto.sha256([])
+    let y = std.Unsafe
+}
+"""
+    let hits = scan_blood_source(risky, "risky.blood")
+    assert hits.len() == 2u64
+    assert hits[0].line == 2u64
+    assert hits[0].category == "unaudited_crypto"
+    assert hits[1].line == 3u64
+    assert hits[1].category == "unsafe"
+
+    let test_hits = scan_blood_source(risky, "risky_tests.blood")
+    assert test_hits.len() == 2u64
+    assert test_hits[0].category == "unaudited_crypto_test"
+}
+
+test "capgraph detects transitive tls, cycles, advisories, and diff creep" {
+    let base = empty_bundle("app")
+    base.toolchain = "0.0.22"
+    base.packages.push(PackageManifest {
+        name: "app", version: "0.1.0", entry: "main", manifest_path: "package.blood",
+        toolchain: "0.0.22", caps_declared: true, caps_mask: CAP_STDIO,
+        test_caps_declared: true, test_caps_mask: CAP_STDIO,
+        has_ffi: false, ffi_detail: "", deps: [], test_deps: [], grants: [],
+    })
+    let adv_json = """
+[{"id":"GHSA-test-1","affected":"<= 0.0.23","fixed":"0.0.24","shape":"demo advisory"}]
+"""
+    match parse_advisories_json(adv_json) {
+        .Ok(advs) => base.advisories = advs
+        .Err(_) => assert false
+    }
+    let base_rep = analyze_bundle(base)
+    assert base_rep.vex.len() == 1u64
+    assert base_rep.vex[0].status == "affected"
+    assert base_rep.total_effective_caps == CAP_STDIO
+
+    // Upgrade toolchain to 0.0.26 + add cycle + unaudited tls + widened caps
+    let head = empty_bundle("app")
+    head.toolchain = "0.0.26"
+    head.packages.push(PackageManifest {
+        name: "app", version: "0.2.0", entry: "main", manifest_path: "package.blood",
+        toolchain: "0.0.26", caps_declared: true, caps_mask: CAP_STDIO | CAP_NET,
+        test_caps_declared: true, test_caps_mask: CAP_STDIO,
+        has_ffi: false, ffi_detail: "", deps: [], test_deps: [], grants: [],
+    })
+    head.locked_deps.push(LockedDep {
+        name: "a", url: "https://github.com/anomalyco/blood.git", version: "0.1.0",
+        ref_name: "refs/tags/v0.0.26", commit: "427981f4d5a53da52eaa1f70b75170bd23c2de46",
+        hash: "blake3:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        path: "pkg/a", deps: ["b"], caps_declared: true, caps_mask: CAP_FS, test_only: false,
+    })
+    head.locked_deps.push(LockedDep {
+        name: "b", url: "https://github.com/anomalyco/blood.git", version: "0.1.0",
+        ref_name: "refs/tags/v0.0.26", commit: "427981f4d5a53da52eaa1f70b75170bd23c2de46",
+        hash: "blake3:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+        path: "pkg/tls.io", deps: ["a", "tls.io"], caps_declared: true, caps_mask: CAP_NET, test_only: false,
+    })
+    match parse_advisories_json(adv_json) {
+        .Ok(advs) => head.advisories = advs
+        .Err(_) => assert false
+    }
+    let head_rep = analyze_bundle(head)
+    assert head_rep.has_cycles
+    assert head_rep.vex.len() == 1u64
+    assert head_rep.vex[0].status == "fixed"
+
+    // Snapshot round-trip + diff
+    let snap = emit_snapshot_json(base_rep.clone(), false)
+    let base_rt = match parse_snapshot_json(snap) {
+        .Ok(r) => r
+        .Err(_) => { assert false; return }
+    }
+    let diff = diff_reports(base_rt, head_rep.clone())
+    assert diff.added_deps.len() == 2u64
+    assert diff.widened_caps.len() == 1u64
+    assert diff.net_new_caps_count >= 3u64
+    assert diff.new_unaudited.len() >= 1u64
+
+    // All emitters produce non-empty well-formed output
+    assert emit_cyclonedx(head_rep.clone(), false).contains("\"specVersion\":\"1.6\"")
+    assert emit_spdx(head_rep.clone(), false).contains("spdx-context.jsonld")
+    assert emit_openvex(head_rep.clone(), false).contains("openvex.dev/ns/v0.2.0")
+    assert emit_sarif(head_rep.clone(), false).contains("sarif-2.1.0.json")
+    assert emit_mermaid(head_rep.clone()).contains("flowchart LR")
+    assert emit_dot(head_rep).contains("digraph blood_sbom")
+}
+
+test "bininspect parses crafted wasm32 with host import and memory limit" {
+    // Minimal valid WASM v1 module: import env.log(func 0), memory min=1 max=4, export "run"(func 0)
+    let w: Vec<u8> = [
+        0x00u8, 0x61u8, 0x73u8, 0x6du8, 0x01u8, 0x00u8, 0x00u8, 0x00u8,
+        // Type section (id=1, len=4): 1 type () -> ()
+        0x01u8, 0x04u8, 0x01u8, 0x60u8, 0x00u8, 0x00u8,
+        // Import section (id=2, len=11): 1 import "env"."log" func type 0
+        0x02u8, 0x0bu8, 0x01u8,
+        0x03u8, 101u8, 110u8, 118u8,
+        0x03u8, 108u8, 111u8, 103u8,
+        0x00u8, 0x00u8,
+        // Memory section (id=5, len=4): 1 mem, flags=1, min=1, max=4
+        0x05u8, 0x04u8, 0x01u8, 0x01u8, 0x01u8, 0x04u8,
+        // Export section (id=7, len=7): 1 export "run" func 0
+        0x07u8, 0x07u8, 0x01u8, 0x03u8, 114u8, 117u8, 110u8, 0x00u8, 0x00u8,
+    ]
+    let bi = inspect_binary(w.view_of(), "mod.wasm")
+    assert bi.format == "wasm32"
+    assert bi.wasm_import_count == 1u64
+    assert bi.imports.len() == 1u64
+    assert bi.imports[0] == "env.log"
+    assert bi.exports.len() == 1u64
+    assert bi.exports[0] == "run"
+    assert bi.wasm_max_pages == .Some(4u64)
+}
+
+test "bininspect parses minimal ELF64 RWX header" {
+    let e: Vec<u8> = Vec.filled(128u64, 0u8)
+    e[0] = 0x7fu8; e[1] = 69u8; e[2] = 76u8; e[3] = 70u8
+    e[4] = 2u8 // 64-bit
+    e[5] = 1u8 // LE
+    e[18] = 62u8 // EM_X86_64
+    e[32] = 64u8 // e_phoff = 64
+    e[54] = 56u8 // e_phentsize = 56
+    e[56] = 1u8  // e_phnum = 1
+    // Program header at 64: PT_LOAD (1), PF_X|PF_W|PF_R (7)
+    e[64] = 1u8
+    e[68] = 7u8
+    let bi = inspect_binary(e.view_of(), "rwx.elf")
+    assert bi.format == "elf64"
+    assert bi.arch == "x86_64"
+    assert bi.has_rwx
+}
+
+test "property: parsers never panic on arbitrary byte sequences" (seed: u64, mut random: std.Tape) {
+    let n = random.pick(96u64)
+    let bs: Vec<u8> = []
+    for _ in 0..n {
+        bs.push(random.pick(256u64).to_u8())
+    }
+    let bi = inspect_binary(bs.view_of(), "fuzz.bin")
+    assert bi.size_bytes == n
+    let txt = std.text.from_utf8_lossy(bs.view_of())
+    let _ = parse_package_manifest(txt.clone(), "fuzz.blood")
+    let _ = parse_workspace_manifest(txt.clone(), "ws.blood")
+    let _ = parse_package_lock(txt.clone())
+    let _ = parse_thorn_lock(txt.clone(), "thorn.lock")
+    let _ = parse_semver(txt.clone())
+    let _ = scan_blood_source(txt, "fuzz.blood")
+}
+
+test "property: crafted truncated wasm/elf headers never panic" (seed: u64, mut random: std.Tape) {
+    let hdr_kind = random.pick(4u64)
+    let n = 4u64 + random.pick(120u64)
+    let bs: Vec<u8> = Vec.filled(n, 0u8)
+    match hdr_kind {
+        0u64 => { bs[0] = 0x7fu8; bs[1] = 69u8; bs[2] = 76u8; bs[3] = 70u8 }
+        1u64 => { bs[0] = 0x00u8; bs[1] = 0x61u8; bs[2] = 0x73u8; bs[3] = 0x6du8 }
+        2u64 => { bs[0] = 77u8; bs[1] = 90u8 }
+        _ => { bs[0] = 0xcfu8; bs[1] = 0xfau8; bs[2] = 0xedu8; bs[3] = 0xfeu8 }
+    }
+    for i in 4..n {
+        bs[i] = random.pick(256u64).to_u8()
+    }
+    let bi = inspect_binary(bs.view_of(), "trunc.bin")
+    assert bi.size_bytes == n
+}
+
+test "property: capability popcount bounds and json escaping roundtrip" (seed: u64, mut random: std.Tape) {
+    let m = random.pick(1024u64).to_u16()
+    assert popcount_caps(m) <= 10u64
+    let buf = std.bytes.Bytes.new()
+    let weird = "a\"b\\c\nd\te\rf"
+    push_json_str(mut buf, weird)
+    let js = std.text.from_utf8_lossy(buf.view_of())
+    assert js.starts_with("\"") && js.ends_with("\"")
+    assert !js.contains("\n")
+    // Verify std.json.Cursor decodes the escaped string back cleanly
+    let cur = std.json.Cursor.new(buf.view_of())
+    let decoded = try { cur.as_str()? } catch { _ => "" }
+    assert decoded == weird
+}

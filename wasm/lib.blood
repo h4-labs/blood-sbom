@@ -1,0 +1,27 @@
+// Freestanding zero-import WebAssembly entrypoint for blood-sbom (caps: []).
+// Exports a single stateless C-ABI function that reads caller-allocated bytes
+// and writes JSON into a caller-provided output buffer.
+//
+// Return value:
+//   >= 0 : bytes written into `out_buf`
+//   <  0 : -(required byte length) when `out_buf` is too small
+
+@export("bsbom_scan")
+pub fn bsbom_scan(input: [u8], filename: [u8], fmt: [u8], mut out_buf: [u8]) -> i32 {
+    let fname = std.text.from_utf8_lossy(filename)
+    let fmt_s = if fmt.len() == 0u64 {
+        "json"
+    } else {
+        std.text.from_utf8_lossy(fmt)
+    }
+    let result = scan_single_bytes(input, fname, fmt_s)
+    let rbytes = std.bytes.of_str(result)
+    let n = rbytes.len()
+    if n > out_buf.len() {
+        return -(n.to_i32())
+    }
+    for i in 0..n {
+        out_buf[i] = rbytes[i]
+    }
+    n.to_i32()
+}

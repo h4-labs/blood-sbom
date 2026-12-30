@@ -1,0 +1,150 @@
+// Strict RFC 8259 JSON escaping and deterministic canonical writing helpers (caps: []).
+
+pub fn push_json_str(mut out: std.bytes.Bytes, s: str) {
+    let opts = std.json.PutStrOptions { escape_del: true, escape_non_ascii: false }
+    std.json.push_str_with(mut out, s, opts)
+}
+
+pub fn push_kv_str(mut out: std.bytes.Bytes, key: str, val: str, comma: bool) {
+    if comma { out.push_byte(44u8) }
+    push_json_str(mut out, key)
+    out.push_byte(58u8)
+    push_json_str(mut out, val)
+}
+
+pub fn push_kv_u64(mut out: std.bytes.Bytes, key: str, val: u64, comma: bool) {
+    if comma { out.push_byte(44u8) }
+    push_json_str(mut out, key)
+    out.push_byte(58u8)
+    out.push_u64(val)
+}
+
+pub fn push_kv_bool(mut out: std.bytes.Bytes, key: str, val: bool, comma: bool) {
+    if comma { out.push_byte(44u8) }
+    push_json_str(mut out, key)
+    out.push_byte(58u8)
+    if val {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+}
+
+pub fn push_kv_key(mut out: std.bytes.Bytes, key: str, comma: bool) {
+    if comma { out.push_byte(44u8) }
+    push_json_str(mut out, key)
+    out.push_byte(58u8)
+}
+
+pub fn push_str_array(mut out: std.bytes.Bytes, items: [str]) {
+    out.push_byte(91u8)
+    for i in 0..items.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        push_json_str(mut out, items[i])
+    }
+    out.push_byte(93u8)
+}
+
+/// Returns a stable, purl-safe ASCII representation (percent-encoding reserved bytes).
+pub fn purl_escape(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let hex = "0123456789abcdef"
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let ok = (b >= 48u8 && b <= 57u8)
+            || (b >= 65u8 && b <= 90u8)
+            || (b >= 97u8 && b <= 122u8)
+            || b == 45u8 || b == 46u8 || b == 95u8
+        if ok {
+            out.push_byte(b)
+        } else {
+            out.push_byte(37u8)
+            out.push_byte(hex.byte((b >> 4u8).to_u64()))
+            out.push_byte(hex.byte((b & 15u8).to_u64()))
+        }
+    }
+    std.text.from_utf8_slice(out.view_of()) ?? ""
+}
+
+/// Extracts GitHub owner/repo slug from https://github.com/owner/repo(.git) URLs.
+pub fn github_slug(url: str) -> Option<str> {
+    let prefix = "https://github.com/"
+    if !url.starts_with(prefix) {
+        return .None
+    }
+    let rest = url[prefix.len()..url.len()].clone()
+    let trimmed = if rest.ends_with(".git") {
+        rest[0..rest.len() - 4u64].clone()
+    } else if rest.ends_with("/") {
+        rest[0..rest.len() - 1u64].clone()
+    } else {
+        rest
+    }
+    let parts = trimmed.split("/")
+    if parts.len() >= 2u64 && parts[0].len() > 0u64 && parts[1].len() > 0u64 {
+        let owner = parts[0].clone()
+        let repo = parts[1].clone()
+        return .Some("$owner/$repo")
+    }
+    .None
+}
+
+/// Builds a Package URL (purl) for a Blood package or Git dependency.
+pub fn build_purl(name: str, url: str, version: str, commit: str, subpath: str) -> str {
+    let ver_part = if commit.len() > 0u64 {
+        commit.clone()
+    } else if version.len() > 0u64 {
+        version.clone()
+    } else {
+        ""
+    }
+    match github_slug(url) {
+        .Some(slug) => {
+            let base = if ver_part.len() > 0u64 {
+                "pkg:github/$slug@$ver_part"
+            } else {
+                "pkg:github/$slug"
+            }
+            if subpath.len() > 0u64 {
+                "$base#$subpath"
+            } else {
+                base
+            }
+        }
+        .None => {
+            let esc = purl_escape(name)
+            if ver_part.len() > 0u64 {
+                "pkg:generic/$esc@$ver_part"
+            } else {
+                "pkg:generic/$esc"
+            }
+        }
+    }
+}
+
+/// Replaces non-alphanumeric bytes with '-' for safe BOM ref / SPDX IDs.
+pub fn safe_id(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let ok = (b >= 48u8 && b <= 57u8)
+            || (b >= 65u8 && b <= 90u8)
+            || (b >= 97u8 && b <= 122u8)
+            || b == 45u8 || b == 46u8 || b == 95u8
+        if ok {
+            out.push_byte(b)
+        } else {
+            out.push_byte(45u8)
+        }
+    }
+    std.text.from_utf8_slice(out.view_of()) ?? "item"
+}
+
+/// Formats output with pretty indentation when requested (falls back to raw on failure).
+pub fn maybe_pretty(raw: str, pretty: bool) -> str {
+    if !pretty {
+        return raw.clone()
+    }
+    let opts = std.json.PrettyOptions { indent: 2u64, max_output: 33554432u64 }
+    std.json.format_pretty_with(raw, opts) ?? raw
+}

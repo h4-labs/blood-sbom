@@ -1,0 +1,42 @@
+// Integrity digest helper over std.crypto.sha256 (caps: []).
+// NOTE: Blood 0.0.26 std.crypto is pre-alpha and unaudited; digests are used
+// strictly for change detection and SBOM provenance, not FIPS compliance.
+
+pub fn sha256_hex(bytes: [u8]) -> str {
+    let digest = std.crypto.sha256(bytes)
+    std.enc.hex_32(digest)
+}
+
+pub fn sha256_str_hex(s: str) -> str {
+    let bs = std.bytes.of_str(s)
+    sha256_hex(bs.view_of())
+}
+
+pub fn is_hex_len(s: str, expected: u64) -> bool {
+    if s.len() != expected {
+        return false
+    }
+    std.enc.is_lower_hex(s)
+}
+
+/// Derives a deterministic SipKey from input bytes (pure, zero .Random cap)
+/// for HashDoS-hardened SecureMap construction in caps: [] contexts.
+pub fn derive_sip_key_bytes(domain: str, seed: [u8]) -> std.crypto.SipKey {
+    let h = std.crypto.Sha256.new()
+    let dom_bs = std.bytes.of_str(domain)
+    h.update(dom_bs.view_of())
+    h.update(seed)
+    let digest = h.finish()
+    let key16: [u8; 16] = [
+        digest[0], digest[1], digest[2], digest[3],
+        digest[4], digest[5], digest[6], digest[7],
+        digest[8], digest[9], digest[10], digest[11],
+        digest[12], digest[13], digest[14], digest[15],
+    ]
+    std.crypto.SipKey.from_bytes(key16)
+}
+
+pub fn derive_sip_key(domain: str, seed: str) -> std.crypto.SipKey {
+    let bs = std.bytes.of_str(seed)
+    derive_sip_key_bytes(domain, bs.view_of())
+}
