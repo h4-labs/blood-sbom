@@ -32,6 +32,7 @@ function callScan(inputBytes, fname, fmt) {
   const fmP = w.blood_alloc(fmLen, 16) >>> 0;
   let outCap = 65536;
   let outP = w.blood_alloc(outCap, 16) >>> 0;
+  let trapped = false;
   try {
     new Uint8Array(w.memory.buffer, inP, inputBytes.length).set(inputBytes);
     new Uint8Array(w.memory.buffer, fnP, fn.length).set(fn);
@@ -46,11 +47,17 @@ function callScan(inputBytes, fname, fmt) {
     }
     if (n < 0) throw new Error(`bsbom_scan failed with ${n}`);
     return dec.decode(new Uint8Array(w.memory.buffer, outP, n));
+  } catch (err) {
+    trapped = true;
+    throw err;
   } finally {
-    w.blood_free(inP, inLen);
-    w.blood_free(fnP, fnLen);
-    w.blood_free(fmP, fmLen);
-    w.blood_free(outP, outCap);
+    // Blood 0.0.27+ retires a wasm32 instance after a trap; skip blood_free on trap.
+    if (!trapped) {
+      w.blood_free(inP, inLen);
+      w.blood_free(fnP, fnLen);
+      w.blood_free(fmP, fmLen);
+      w.blood_free(outP, outCap);
+    }
   }
 }
 

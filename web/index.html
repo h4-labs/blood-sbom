@@ -314,6 +314,7 @@
     const fmPtr = wasm.blood_alloc(Math.max(1, fmtBytes.length), 16) >>> 0;
     let outCap = Math.max(65536, bytes.length * 4);
     let outPtr = wasm.blood_alloc(outCap, 16) >>> 0;
+    let trapped = false;
     try {
       new Uint8Array(wasm.memory.buffer, inPtr, bytes.length).set(bytes);
       new Uint8Array(wasm.memory.buffer, fnPtr, fnameBytes.length).set(fnameBytes);
@@ -328,11 +329,19 @@
       }
       if (written < 0) throw new Error("wasm output buffer exhausted");
       return dec.decode(new Uint8Array(wasm.memory.buffer, outPtr, written));
+    } catch (err) {
+      // Blood 0.0.27+ retires a wasm32 instance after a trap; re-instantiate cleanly.
+      trapped = true;
+      wasm = null;
+      initWasm();
+      throw err;
     } finally {
-      wasm.blood_free(inPtr, Math.max(1, bytes.length));
-      wasm.blood_free(fnPtr, Math.max(1, fnameBytes.length));
-      wasm.blood_free(fmPtr, Math.max(1, fmtBytes.length));
-      wasm.blood_free(outPtr, outCap);
+      if (!trapped && wasm) {
+        wasm.blood_free(inPtr, Math.max(1, bytes.length));
+        wasm.blood_free(fnPtr, Math.max(1, fnameBytes.length));
+        wasm.blood_free(fmPtr, Math.max(1, fmtBytes.length));
+        wasm.blood_free(outPtr, outCap);
+      }
     }
   }
 
