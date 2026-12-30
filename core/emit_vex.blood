@@ -8,7 +8,7 @@ pub fn emit_openvex(report: ScanReport, pretty: bool) -> str {
     out.push_byte(123u8)
     push_kv_str(mut out, "@context", "https://openvex.dev/ns/v0.2.0", false)
     push_kv_str(mut out, "@id", "https://h4-labs.github.io/blood-sbom/vex/${safe_id(report.root_name)}-$short", true)
-    push_kv_str(mut out, "author", "blood-sbom 0.4.0", true)
+    push_kv_str(mut out, "author", "blood-sbom 0.5.0", true)
     push_kv_str(mut out, "role", "Automated supply-chain analyzer (no network, deterministic)", true)
     push_kv_u64(mut out, "version", 1u64, true)
 

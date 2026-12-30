@@ -651,7 +651,21 @@ pub fn analyze_bundle(bundle: ScanBundle) -> ScanReport {
         }
     }
     let recommended_caps = bundle.observed_caps
-    if bundle.fn_count > 0u64 && total_caps != 0u16 {
+    if bundle.pkg_audits.len() > 0u64 {
+        for pa in bundle.pkg_audits {
+            if pa.caps_declared && pa.fn_count > 0u64 && pa.overprivileged_caps != 0u16 {
+                findings.push(Finding {
+                    rule_id: "BSBOM-CAP-002"
+                    severity: .Low
+                    message: "Package '${pa.name}' declares [${cap_summary(pa.declared_caps)}] but only [${cap_summary(pa.observed_caps)}] observed in its non-test source (excess: [${cap_summary(pa.overprivileged_caps)}])"
+                    component: pa.name.clone()
+                    file: pa.manifest_path.clone()
+                    line: 1u64
+                    evidence: "recommended=${cap_summary(pa.recommended_caps)}"
+                })
+            }
+        }
+    } else if bundle.fn_count > 0u64 && total_caps != 0u16 {
         let excess = overprivileged_caps(total_caps, bundle.observed_caps)
         if excess != 0u16 {
             findings.push(Finding {
@@ -664,6 +678,29 @@ pub fn analyze_bundle(bundle: ScanBundle) -> ScanReport {
                 evidence: "observed=${cap_summary(bundle.observed_caps)}"
             })
         }
+    }
+
+    // 7e. Cross-file call-graph reachability from pub/@export entrypoints (BSBOM-REACH-001)
+    let reachability = analyze_callgraph(bundle.call_nodes.view_of())
+    for rp in reachability.paths {
+        // Skip crypto self-hits on pure digest helpers already categorized at low/medium
+        let sev = match rp.category {
+            "unsafe" => Severity.High
+            "tls" => if bundle.tls_disabled_explicit { Severity.Info } else { Severity.High }
+            "ffi" => Severity.High
+            "process" => Severity.High
+            _ => Severity.Medium
+        }
+        let witness = std.text.join(rp.chain, " -> ")
+        findings.push(Finding {
+            rule_id: "BSBOM-REACH-001"
+            severity: sev
+            message: "Public entrypoint '${rp.entry_fn}' reaches ${rp.sink} via: $witness"
+            component: rp.entry_fn.clone()
+            file: rp.entry_file.clone()
+            line: rp.entry_line
+            evidence: witness
+        })
     }
 
     // 8. Evaluate advisories -> OpenVEX + findings
@@ -708,6 +745,8 @@ pub fn analyze_bundle(bundle: ScanBundle) -> ScanReport {
         fn_count: bundle.fn_count
         pub_fn_count: bundle.pub_fn_count
         extern_syms: bundle.extern_syms.clone()
+        pkg_audits: bundle.pkg_audits.clone()
+        reachability: reachability
         tls_disabled_explicit: bundle.tls_disabled_explicit
         tls_openssl_explicit: bundle.tls_openssl_explicit
         findings: findings

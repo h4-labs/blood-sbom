@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self' blob:; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self';">
-<title>blood-sbom 0.4.0 — Offline Supply-Chain, Archive & Binary Workbench</title>
+<title>blood-sbom 0.5.0 — Offline Supply-Chain, CBOM, Reachability & Binary Workbench</title>
 <style>
   :root {
     --bg: #0b0f14; --panel: #121820; --panel2: #18202b; --border: #2a3441;
@@ -71,7 +71,7 @@
 <body>
 <header>
   <h1>blood-sbom</h1>
-  <span class="ver">v0.4.0 · Blood 0.0.27</span>
+  <span class="ver">v0.5.0 · Blood 0.0.27</span>
   <span class="badge" id="wasm-badge">loading wasm…</span>
   <span class="badge info">0 host imports · 100% offline</span>
   <span class="spacer"></span>
@@ -80,13 +80,14 @@
 <main>
   <div class="drop" id="drop">
     <div><strong>Drop a Blood file, binary, archive, or SBOM snapshot</strong> (or click to browse)</div>
-    <small>package.blood · workspace.blood · package.lock · thorn.lock · .blood · ELF64 · Mach-O 64 · PE32/PE32+ · .wasm · .tar/.tar.gz/.tar.zst/.zip/.a · blood-sbom JSON · CycloneDX 1.5–1.7</small>
+    <small>package.blood · workspace.blood · package.lock · thorn.lock · .blood · ELF64 · Mach-O 64 · PE32/PE32+ · .wasm · .tar/.tar.gz/.tar.zst/.zip/.a · snapshot · CycloneDX 1.5–1.7 · SPDX 3.0.1</small>
     <input type="file" id="file-input" hidden>
   </div>
 
   <nav class="tabs" id="tabs">
     <button data-tab="overview" class="active">Overview</button>
     <button data-tab="graph">Capability Graph</button>
+    <button data-tab="reach">Reachability</button>
     <button data-tab="findings">Findings</button>
     <button data-tab="artifacts">Binaries & Archives</button>
     <button data-tab="vex">OpenVEX</button>
@@ -100,6 +101,15 @@
       <h2>Least-Privilege Capability Matrix (10 Blood Host Capabilities)</h2>
       <div class="caps-grid" id="caps-matrix"></div>
       <div class="status" id="caps-legend" style="margin-top:10px">Green: declared &amp; observed · Amber: declared, not observed (over-privileged candidate) · Blue: effective via dependency</div>
+    </div>
+    <div class="card" style="margin-top:16px">
+      <h2>Per-Package Least-Privilege Attribution</h2>
+      <div class="scroll-x">
+        <table>
+          <thead><tr><th>Package</th><th>Manifest</th><th>Declared</th><th>Observed</th><th>Over-Privileged</th><th>Functions (pub)</th></tr></thead>
+          <tbody id="pkg-audit-body"></tbody>
+        </table>
+      </div>
     </div>
     <div class="card" style="margin-top:16px">
       <h2>Export Formats (rendered locally by blood-sbom.wasm)</h2>
@@ -129,6 +139,19 @@
           <h2>Node Inspector</h2>
           <div class="empty">Select a node in the graph</div>
         </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="tab-reach" class="hidden">
+    <div class="kpis" id="reach-kpis" style="margin-bottom:16px"></div>
+    <div class="card">
+      <h2>Call-Graph Reachability Witness Chains (pub / @export &rarr; sensitive sinks)</h2>
+      <div class="scroll-x">
+        <table>
+          <thead><tr><th>Entrypoint</th><th>Category</th><th>Sink</th><th>Shortest Witness Chain</th></tr></thead>
+          <tbody id="reach-body"></tbody>
+        </table>
       </div>
     </div>
   </section>
@@ -188,7 +211,7 @@
 
   <section id="tab-diff" class="hidden">
     <div class="card">
-      <h2>Client-Side SBOM Diff (blood-sbom snapshot OR CycloneDX 1.5–1.7 JSON)</h2>
+      <h2>Client-Side SBOM Diff (snapshot, CycloneDX 1.5–1.7, OR SPDX 3.0.1 JSON-LD)</h2>
       <div class="diff-grid" style="margin-bottom:12px">
         <div class="drop" id="diff-base-drop"><strong>Base SBOM</strong><small id="diff-base-lbl">Drop or click (.json)</small><input type="file" id="diff-base-in" accept=".json" hidden></div>
         <div class="drop" id="diff-head-drop"><strong>Head SBOM</strong><small id="diff-head-lbl">Drop or click (.json)</small><input type="file" id="diff-head-in" accept=".json" hidden></div>
@@ -313,8 +336,58 @@
     }
   }
 
+  function parseCommentKv(comment, key) {
+    if (!comment) return "";
+    const m = new RegExp(`(?:^|\\s)${key}=([^\\s]+)`).exec(comment);
+    return m ? m[1] : "";
+  }
+
   function normalizeSbom(obj) {
     if (obj && obj.schema === "blood-sbom-snapshot/v1") return obj;
+    if (obj && Array.isArray(obj["@graph"])) {
+      const nodes = [];
+      const binaries = [];
+      let rootName = "spdx-root", rootVer = "0.0.0", toolchain = "", totalCaps = 0;
+      for (const el of obj["@graph"]) {
+        if (el.type === "SpdxDocument" && el.name) rootName = el.name;
+        else if (el.type === "software_Package") {
+          const c = el.comment || "";
+          if (el.spdxId && el.spdxId.endsWith("#root")) {
+            rootName = el.name || rootName; rootVer = el.software_packageVersion || "0.0.0";
+            toolchain = parseCommentKv(c, "toolchain");
+          } else if (el.name) {
+            const eff = capMaskFromStr(parseCommentKv(c, "caps"));
+            totalCaps |= eff;
+            nodes.push({
+              name: el.name, kind: "spdx-package", version: el.software_packageVersion || "0.0.0",
+              purl: el.software_packageUrl || "", commit: "",
+              declared_caps: eff, effective_caps: eff,
+              allow_ffi: parseCommentKv(c, "allow_ffi") === "true",
+              has_ffi: parseCommentKv(c, "allow_ffi") === "true",
+              uses_unaudited_crypto: parseCommentKv(c, "unaudited_crypto") === "true",
+              uses_unaudited_tls: parseCommentKv(c, "unaudited_tls") === "true",
+              test_only: false, deps: [],
+            });
+          }
+        } else if (el.type === "software_File" && el.name) {
+          const c = el.comment || "";
+          binaries.push({
+            path: el.name, format: parseCommentKv(c, "format") || "file", arch: parseCommentKv(c, "arch"),
+            sha256: (el.verifiedUsing && el.verifiedUsing[0] && el.verifiedUsing[0].hashValue) || "",
+            has_rwx: parseCommentKv(c, "rwx") === "true", is_pie: false, has_nx: false, has_aslr: false,
+            imports: [], exports: [], risk_symbols: [],
+            wasm_import_count: Number(parseCommentKv(c, "wasm_imports") || 0),
+          });
+        }
+      }
+      return {
+        schema: "blood-sbom-snapshot/v1", root_name: rootName, root_version: rootVer,
+        toolchain, total_effective_caps: totalCaps, effective_caps_summary: capStrFromMask(totalCaps),
+        observed_caps: 0, recommended_caps: totalCaps, fn_count: 0, pub_fn_count: 0,
+        has_cycles: false, nodes, binaries, archives: [], findings: [], vex: [], pkg_audits: [],
+        reachability: { functions_indexed: 0, entrypoints: 0, reachable_sink_count: 0, unreachable_sink_count: 0, paths: [] },
+      };
+    }
     if (obj && obj.bomFormat === "CycloneDX") {
       const meta = (obj.metadata && obj.metadata.component) || {};
       const props = (xs) => Object.fromEntries((xs || []).map((p) => [p.name, p.value]));
@@ -393,9 +466,38 @@
     if (!r) return;
     renderOverview(r);
     renderGraph(r);
+    renderReach(r);
     renderFindings(r);
     renderArtifacts(r);
     renderVex(r);
+  }
+
+  function renderReach(r) {
+    const rr = r.reachability || { functions_indexed: 0, entrypoints: 0, reachable_sink_count: 0, unreachable_sink_count: 0, paths: [] };
+    const k = $("reach-kpis"); clear(k);
+    for (const [lbl, val] of [
+      ["Functions Indexed", rr.functions_indexed],
+      ["pub / @export Entrypoints", rr.entrypoints],
+      ["Reachable Sinks", rr.reachable_sink_count],
+      ["Unreachable Sinks", rr.unreachable_sink_count],
+    ]) {
+      const box = el("div", "kpi");
+      box.appendChild(el("div", "lbl", lbl));
+      box.appendChild(el("div", "val", val));
+      k.appendChild(box);
+    }
+    const body = $("reach-body"); clear(body);
+    if (!rr.paths || !rr.paths.length) {
+      const tr = el("tr"); const td = el("td", "empty", "No reachable sensitive sinks detected."); td.colSpan = 4; tr.appendChild(td); body.appendChild(tr); return;
+    }
+    for (const p of rr.paths) {
+      const tr = el("tr");
+      tr.appendChild(el("td", "mono", `${p.entry_fn} (${p.entry_file}:${p.entry_line})`));
+      const tdC = el("td"); tdC.appendChild(el("span", `sev sev-${(p.category === "unsafe" || p.category === "tls" || p.category === "ffi" || p.category === "process") ? "high" : "medium"}`, p.category)); tr.appendChild(tdC);
+      tr.appendChild(el("td", "mono", p.sink));
+      tr.appendChild(el("td", "mono", (p.chain || []).join(" -> ")));
+      body.appendChild(tr);
+    }
   }
 
   function renderOverview(r) {
@@ -438,6 +540,23 @@
       chip.appendChild(el("span", "", name));
       chip.appendChild(el("span", "", tag));
       mat.appendChild(chip);
+    }
+
+    const pb = $("pkg-audit-body"); clear(pb);
+    const audits = r.pkg_audits || [];
+    if (!audits.length) {
+      const tr = el("tr"); const td = el("td", "empty", "No per-package audits (drop a Blood workspace or snapshot JSON)."); td.colSpan = 6; tr.appendChild(td); pb.appendChild(tr);
+    } else {
+      for (const pa of audits) {
+        const tr = el("tr");
+        tr.appendChild(el("td", "mono", pa.name));
+        tr.appendChild(el("td", "mono", pa.manifest_path));
+        tr.appendChild(el("td", "mono", pa.caps_declared ? pa.declared_caps : "undeclared"));
+        tr.appendChild(el("td", "mono", pa.observed_caps));
+        tr.appendChild(el("td", "mono", pa.overprivileged_caps));
+        tr.appendChild(el("td", "mono", `${pa.fn_count} (${pa.pub_fn_count})`));
+        pb.appendChild(tr);
+      }
     }
   }
 
@@ -679,7 +798,7 @@
       $("tabs").querySelectorAll("button").forEach((b) => b.classList.remove("active"));
       btn.classList.add("active");
       const t = btn.dataset.tab;
-      ["overview", "graph", "findings", "artifacts", "vex", "diff", "raw"].forEach((id) => {
+      ["overview", "graph", "reach", "findings", "artifacts", "vex", "diff", "raw"].forEach((id) => {
         $("tab-" + id).classList.toggle("hidden", id !== t);
       });
     });

@@ -13,7 +13,7 @@ inputs:
   version:
     description: "blood-sbom release tag to download (SHA-256 verified)"
     required: false
-    default: "v0.4.0"
+    default: "v0.5.0"
   format:
     description: "Output format: cdx|spdx|vex|sarif|json|md|mermaid|dot"
     required: false
@@ -52,6 +52,10 @@ inputs:
     default: "false"
   policy:
     description: "Optional path to declarative OrgPolicy JSON file"
+    required: false
+    default: ""
+  baseline:
+    description: "Optional SARIF 2.1.0 baseline file to suppress previously seen partialFingerprints"
     required: false
     default: ""
   today:
@@ -122,6 +126,7 @@ runs:
         DENY_WASM: ${{ inputs.deny-wasm-imports }}
         NO_SRC: ${{ inputs.no-source-scan }}
         POLICY: ${{ inputs.policy }}
+        BASELINE: ${{ inputs.baseline }}
         TODAY: ${{ inputs.today }}
         WRITE_SUMMARY: ${{ inputs.write-step-summary }}
       run: |
@@ -129,6 +134,7 @@ runs:
         ARGS=(scan "$SCAN_PATH" --format "$SCAN_FMT" -o "$SCAN_OUT")
         [ -n "$SCAN_ADV" ] && ARGS+=(--advisories "$SCAN_ADV")
         [ -n "$POLICY" ] && ARGS+=(--policy "$POLICY")
+        [ -n "$BASELINE" ] && ARGS+=(--baseline "$BASELINE")
         [ -n "$TODAY" ] && ARGS+=(--today "$TODAY")
         [ -n "$FAIL_ON" ] && ARGS+=(--fail-on "$FAIL_ON")
         [ "$DENY_TLS" = "true" ] && ARGS+=(--deny-unaudited-tls)

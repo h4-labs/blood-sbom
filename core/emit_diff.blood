@@ -148,6 +148,28 @@ pub fn emit_snapshot_json(report: ScanReport, pretty: bool) -> str {
     }
     out.push_byte(93u8)
 
+    push_kv_key(mut out, "pkg_audits", true)
+    out.push_byte(91u8)
+    for i in 0..report.pkg_audits.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        let pa = report.pkg_audits[i]
+        out.push_byte(123u8)
+        push_kv_str(mut out, "name", pa.name, false)
+        push_kv_str(mut out, "manifest_path", pa.manifest_path, true)
+        push_kv_bool(mut out, "caps_declared", pa.caps_declared, true)
+        push_kv_str(mut out, "declared_caps", cap_summary(pa.declared_caps), true)
+        push_kv_str(mut out, "observed_caps", cap_summary(pa.observed_caps), true)
+        push_kv_str(mut out, "recommended_caps", cap_summary(pa.recommended_caps), true)
+        push_kv_str(mut out, "overprivileged_caps", cap_summary(pa.overprivileged_caps), true)
+        push_kv_u64(mut out, "fn_count", pa.fn_count, true)
+        push_kv_u64(mut out, "pub_fn_count", pa.pub_fn_count, true)
+        out.push_byte(125u8)
+    }
+    out.push_byte(93u8)
+
+    push_kv_key(mut out, "reachability", true)
+    out.push_str(emit_reachability_json(report.reachability, false))
+
     push_kv_key(mut out, "findings", true)
     out.push_byte(91u8)
     for i in 0..report.findings.len() {
@@ -356,6 +378,14 @@ pub fn parse_snapshot_json(src: str) -> Result<ScanReport, str> {
         fn_count: json_u64_or(root, "fn_count", 0u64)
         pub_fn_count: json_u64_or(root, "pub_fn_count", 0u64)
         extern_syms: []
+        pkg_audits: []
+        reachability: ReachabilityReport {
+            paths: []
+            functions_indexed: 0u64
+            entrypoints: 0u64
+            reachable_sink_count: 0u64
+            unreachable_sink_count: 0u64
+        }
         tls_disabled_explicit: json_bool_or(root, "tls_disabled_explicit", false)
         tls_openssl_explicit: json_bool_or(root, "tls_openssl_explicit", false)
         findings: findings
@@ -376,7 +406,15 @@ pub fn emit_markdown_summary(report: ScanReport) -> str {
     out.push_str("- **Components:** ${report.nodes.len()} (thorn: ${report.thorn_packages.len()}, binaries: ${report.binaries.len()}, archives: ${report.archives.len()})\n")
     out.push_str("- **Effective non-test caps:** `${cap_summary(report.total_effective_caps)}` | **Observed in source:** `${cap_summary(report.observed_caps)}`\n")
     if report.fn_count > 0u64 {
-        out.push_str("- **Functions:** ${report.fn_count} (${report.pub_fn_count} pub) | **Extern C symbols:** ${report.extern_syms.len()}\n")
+        out.push_str("- **Functions:** ${report.fn_count} (${report.pub_fn_count} pub) | **Extern C symbols:** ${report.extern_syms.len()} | **Reachable sinks:** ${report.reachability.reachable_sink_count} (${report.reachability.unreachable_sink_count} unreachable)\n")
+    }
+    if report.pkg_audits.len() > 0u64 {
+        out.push_str("\n## Per-Package Least-Privilege\n\n| Package | Declared | Observed | Over-Privileged | Functions (pub) |\n| --- | --- | --- | --- | --- |\n")
+        for pa in report.pkg_audits {
+            let decl = if pa.caps_declared { cap_summary(pa.declared_caps) } else { "undeclared" }
+            out.push_str("| `${pa.name}` | `$decl` | `${cap_summary(pa.observed_caps)}` | `${cap_summary(pa.overprivileged_caps)}` | ${pa.fn_count} (${pa.pub_fn_count}) |\n")
+        }
+        out.push_str("\n")
     }
     let cyc = if report.has_cycles { "yes" } else { "no" }
     out.push_str("- **Cycles:** $cyc\n")
@@ -488,5 +526,50 @@ pub fn emit_dot(report: ScanReport) -> str {
         }
     }
     out.push_str("}\n")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+fn format_caps_bracket(mask: u16) -> str {
+    let names = cap_names(mask)
+    if names.len() == 0u64 { return "[]" }
+    let items: Vec<str> = []
+    for n in names { items.push(".$n") }
+    "[${std.text.join(items, ", ")}]"
+}
+
+/// Renders least-privilege `caps: [...]` remediation suggestions (JSON or text diff).
+pub fn emit_fix_caps(report: ScanReport, fmt: str) -> str {
+    if fmt == "json" {
+        let out = std.bytes.Bytes.new()
+        out.push_byte(91u8)
+        for i in 0..report.pkg_audits.len() {
+            if i > 0u64 { out.push_byte(44u8) }
+            let pa = report.pkg_audits[i]
+            out.push_byte(123u8)
+            push_kv_str(mut out, "name", pa.name, false)
+            push_kv_str(mut out, "manifest_path", pa.manifest_path, true)
+            push_kv_bool(mut out, "caps_declared", pa.caps_declared, true)
+            push_kv_str(mut out, "current", format_caps_bracket(pa.declared_caps), true)
+            push_kv_str(mut out, "recommended", format_caps_bracket(pa.recommended_caps), true)
+            push_kv_bool(mut out, "needs_change", (!pa.caps_declared) || (pa.overprivileged_caps != 0u16), true)
+            out.push_byte(125u8)
+        }
+        out.push_byte(93u8)
+        return std.text.from_utf8_lossy(out.view_of())
+    }
+    let out = std.bytes.Bytes.new()
+    if report.pkg_audits.len() == 0u64 {
+        out.push_str("No package manifests found for cap recommendations.\n")
+        return std.text.from_utf8_lossy(out.view_of())
+    }
+    for pa in report.pkg_audits {
+        let cur = if pa.caps_declared { format_caps_bracket(pa.declared_caps) } else { "<omitted>" }
+        let rec = format_caps_bracket(pa.recommended_caps)
+        if !pa.caps_declared || pa.overprivileged_caps != 0u16 {
+            out.push_str("--- ${pa.manifest_path} (${pa.name})\n-    caps: $cur\n+    caps: $rec\n\n")
+        } else {
+            out.push_str("ok   ${pa.manifest_path} (${pa.name}): caps: $cur\n")
+        }
+    }
     std.text.from_utf8_lossy(out.view_of())
 }

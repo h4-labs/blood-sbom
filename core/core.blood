@@ -1,6 +1,6 @@
 // Unified pure-Blood public facade for blood-sbom (caps: [], deps: []).
 
-pub const VERSION: str = "0.4.0"
+pub const VERSION: str = "0.5.0"
 
 /// Renders a ScanReport in the requested format:
 /// "cdx" | "cyclonedx" | "spdx" | "vex" | "openvex" | "sarif" | "json" | "md" | "mermaid" | "dot"
@@ -155,7 +155,13 @@ pub fn scan_single_bytes(bytes: [u8], filename: str, fmt: str) -> str {
             bundle.observed_caps = bundle.observed_caps | ast.observed_caps
             bundle.fn_count += ast.functions.len()
             for f in ast.functions { if f.is_pub { bundle.pub_fn_count += 1u64 } }
-            for es in ast.extern_syms { bundle.extern_syms.push(es.clone()) }
+            let ext_names: Vec<str> = []
+            for es in ast.extern_syms {
+                ext_names.push(es.c_symbol.clone())
+                bundle.extern_syms.push(es.clone())
+            }
+            let cns = extract_call_nodes(txt, filename, ext_names.view_of())
+            for cn in cns { bundle.call_nodes.push(cn.clone()) }
             if ast.uses_tls_unaudited { bundle.tls_unaudited_explicit = true }
             if ast.uses_tls_disabled { bundle.tls_disabled_explicit = true }
             if ast.uses_tls_openssl { bundle.tls_openssl_explicit = true }

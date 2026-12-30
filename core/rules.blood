@@ -104,6 +104,9 @@ pub fn all_rule_docs() -> Vec<RuleDoc> {
         RuleDoc { id: "BSBOM-ADV-002", title: "Affected dependency version", severity: "high",
             rationale: "Locked dependency version falls inside a published OSV/advisory affected range.",
             remediation: "Upgrade the dependency to the fixed version or document VEX mitigation." },
+        RuleDoc { id: "BSBOM-REACH-001", title: "Sensitive sink reachable from public entrypoint", severity: "high",
+            rationale: "A public or exported function reaches std.Unsafe, unaudited TLS/crypto, extern C FFI, process execution, or raw networking through the call graph.",
+            remediation: "Inspect the shortest witness chain, isolate the sink behind an explicit capability boundary, or remove dead reachable paths." },
     ]
 }
 

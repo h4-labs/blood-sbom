@@ -55,6 +55,8 @@ jobs:
           python3 scripts/verify_schemas.py tests/fixtures tests/fixtures/sample_advisories.json
           python3 scripts/verify_schemas.py tests/fixtures tests/fixtures/sample_osv.json
           python3 scripts/test_mcp_stdio.py ./blood-sbom
+          ./blood-sbom fix-caps .
+          ./blood-sbom reach . > /dev/null
           ./blood-sbom gate web/blood-sbom.wasm --deny-wasm-imports
 
       - name: Live Node.js WASM32 runtime check

@@ -12,10 +12,13 @@ fn parse_cdx_caps_str(raw: str) -> u16 {
     mask
 }
 
-/// Parses either `blood-sbom-snapshot/v1` OR CycloneDX 1.5/1.6/1.7 JSON into ScanReport.
+/// Parses `blood-sbom-snapshot/v1`, CycloneDX 1.5/1.6/1.7 JSON, OR SPDX 3.0.1 JSON-LD into ScanReport.
 pub fn parse_any_sbom_json(src: str) -> Result<ScanReport, str> {
     let bytes = std.bytes.of_str(src)
     let root = std.json.Cursor.new(bytes.view_of())
+    if json_opt_field(root, "@graph").is_some() {
+        return parse_spdx_json(src)
+    }
     let bom_fmt = json_str_or(root, "bomFormat", "")
     if bom_fmt != "CycloneDX" {
         return parse_snapshot_json(src)
@@ -167,6 +170,14 @@ pub fn parse_any_sbom_json(src: str) -> Result<ScanReport, str> {
         fn_count: 0u64
         pub_fn_count: 0u64
         extern_syms: []
+        pkg_audits: []
+        reachability: ReachabilityReport {
+            paths: []
+            functions_indexed: 0u64
+            entrypoints: 0u64
+            reachable_sink_count: 0u64
+            unreachable_sink_count: 0u64
+        }
         tls_disabled_explicit: false
         tls_openssl_explicit: false
         findings: []

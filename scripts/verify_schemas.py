@@ -123,12 +123,13 @@ def validate_outputs(target: str, advisories: str | None = None):
     assert sarif["version"] == "2.1.0"
     run0 = sarif["runs"][0]
     rule_ids = {r["id"] for r in run0["tool"]["driver"]["rules"]}
-    assert len(rule_ids) == 31, f"expected 31 SARIF rules, got {len(rule_ids)}"
+    assert len(rule_ids) == 32, f"expected 32 SARIF rules, got {len(rule_ids)}"
     for res in run0["results"]:
         assert res["ruleId"] in rule_ids, f"undeclared SARIF ruleId: {res['ruleId']}"
         assert res["level"] in {"note", "warning", "error"}
         assert res["locations"][0]["physicalLocation"]["region"]["startLine"] >= 1
-    print(f"PASS [sarif 2.1.0]: {target} -> {len(run0['results'])} results, {len(rule_ids)} rules")
+        assert "blood-sbom/v1" in res.get("partialFingerprints", {}), f"missing fingerprint: {res}"
+    print(f"PASS [sarif 2.1.0]: {target} -> {len(run0['results'])} results, {len(rule_ids)} rules, fingerprinted")
 
     # Mermaid & DOT
     rc, mmd, err = run(["graph", target, "--format", "mermaid", "--no-source-scan"])

@@ -1,0 +1,397 @@
+// Pure-Blood cross-file call-graph reachability analyzer (caps: [], deps: []).
+// Tracks pub fn / @export entrypoints -> local callee edges -> sensitive sinks
+// (std.Unsafe, std.os.Libc, std.crypto, std.hash.Blake3, tls.*, extern service C symbols,
+// std.sys.Process, std.sys.Net) and computes shortest BFS witness chains.
+
+pub const MAX_CG_NODES: u64 = 4096u64
+pub const MAX_CG_DEPTH: u64 = 16u64
+pub const MAX_CG_PATHS: u64 = 256u64
+
+@derive(Eq, Show)
+pub struct FnCallNode {
+    pub name: str
+    pub is_pub: bool
+    pub is_export: bool
+    pub file: str
+    pub line: u64
+    pub callees: Vec<str>
+    pub sinks: Vec<str>
+}
+
+@derive(Eq, Show)
+pub struct ReachabilityPath {
+    pub entry_fn: str
+    pub entry_file: str
+    pub entry_line: u64
+    pub sink: str
+    pub category: str
+    pub chain: Vec<str>
+}
+
+@derive(Eq, Show)
+pub struct ReachabilityReport {
+    pub paths: Vec<ReachabilityPath>
+    pub functions_indexed: u64
+    pub entrypoints: u64
+    pub reachable_sink_count: u64
+    pub unreachable_sink_count: u64
+}
+
+fn is_ident_byte(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8)
+        || (b >= 48u8 && b <= 57u8) || b == 95u8
+}
+
+fn is_keyword_callee(nm: str) -> bool {
+    match nm {
+        "if" => true
+        "match" => true
+        "for" => true
+        "while" => true
+        "loop" => true
+        "return" => true
+        "try" => true
+        "catch" => true
+        "fn" => true
+        "let" => true
+        "mut" => true
+        "move" => true
+        "assert" => true
+        "continue" => true
+        "break" => true
+        "Some" => true
+        "None" => true
+        "Ok" => true
+        "Err" => true
+        "len" => true
+        "clone" => true
+        "push" => true
+        "trim" => true
+        "contains" => true
+        "starts_with" => true
+        "ends_with" => true
+        "byte" => true
+        "split" => true
+        "view_of" => true
+        "to_u64" => true
+        "to_u16" => true
+        "to_u8" => true
+        "to_i32" => true
+        "to_u32" => true
+        _ => false
+    }
+}
+
+fn push_unique_cg(mut xs: Vec<str>, val: str, cap: u64) {
+    if val.len() == 0u64 || xs.len() >= cap { return }
+    for x in xs {
+        if x == val { return }
+    }
+    xs.push(val.clone())
+}
+
+/// Extracts bare function identifiers called inside a code line (`foo(`),
+/// skipping method calls (`.foo(`) and keywords.
+fn extract_line_callees(code: str, self_name: str, mut out: Vec<str>) {
+    let n = code.len()
+    let i: u64 = 0u64
+    while (i < n) {
+        if !is_ident_byte(code.byte(i)) {
+            i += 1u64
+            continue
+        }
+        let start = i
+        while (i < n && is_ident_byte(code.byte(i))) { i += 1u64 }
+        // Skip method calls (`.name(`) and qualified paths (`std.foo(`)
+        if start > 0u64 && code.byte(start - 1u64) == 46u8 {
+            continue
+        }
+        // Check if followed by optional space + '('
+        let p = i
+        while (p < n && code.byte(p) == 32u8) { p += 1u64 }
+        if p < n && code.byte(p) == 40u8 {
+            let ident = code[start..i].clone()
+            if ident != self_name && ident.len() >= 2u64 && !is_keyword_callee(ident) {
+                push_unique_cg(mut out, ident, 64u64)
+            }
+        }
+    }
+}
+
+fn detect_line_sinks(code: str, extern_names: [str], mut sinks: Vec<str>) {
+    if code.contains("std.Unsafe") { push_unique_cg(mut sinks, "unsafe:std.Unsafe", 32u64) }
+    if code.contains("std.os.Libc") { push_unique_cg(mut sinks, "ffi:std.os.Libc", 32u64) }
+    if code.contains("tls.Unaudited") { push_unique_cg(mut sinks, "tls:tls.Unaudited", 32u64) }
+    if code.contains("tls.io") || code.contains("http.tls") || code.contains("TlsHandshake") {
+        push_unique_cg(mut sinks, "tls:pkg/tls", 32u64)
+    }
+    if code.contains("std.crypto") { push_unique_cg(mut sinks, "crypto:std.crypto", 32u64) }
+    if code.contains("std.hash.Blake3") { push_unique_cg(mut sinks, "crypto:std.hash.Blake3", 32u64) }
+    if code.contains("std.sys.Process.") { push_unique_cg(mut sinks, "process:std.sys.Process", 32u64) }
+    if code.contains("std.sys.Net.") || code.contains("std.sys.Dns.") {
+        push_unique_cg(mut sinks, "network:std.sys.Net", 32u64)
+    }
+    for en in extern_names {
+        if en.len() > 0u64 && code.contains(en) {
+            push_unique_cg(mut sinks, "ffi:extern:$en", 32u64)
+        }
+    }
+}
+
+fn sink_category(sink: str) -> str {
+    match (try sink.find(":")) {
+        .Ok(pos) => sink[0..pos].clone()
+        .Err(_) => "other"
+    }
+}
+
+fn parse_fn_decl(trimmed: str) -> Option<(str, bool)> {
+    let is_pub = trimmed.starts_with("pub ")
+    let rest = if is_pub { trimmed[4..trimmed.len()].trim() } else { trimmed }
+    if !rest.starts_with("fn ") { return .None }
+    let after = rest[3..rest.len()].trim()
+    let buf = std.bytes.Bytes.new()
+    for i in 0..after.len() {
+        let c = after.byte(i)
+        if is_ident_byte(c) || c == 46u8 {
+            buf.push_byte(c)
+        } else {
+            break
+        }
+    }
+    let nm = std.text.from_utf8_lossy(buf.view_of())
+    if nm.len() == 0u64 { return .None }
+    .Some((nm, is_pub))
+}
+
+fn count_brace_delta(code: str) -> i64 {
+    let delta: i64 = 0i64
+    for i in 0..code.len() {
+        let b = code.byte(i)
+        if b == 123u8 { delta += 1i64 }
+        else if b == 125u8 { delta -= 1i64 }
+    }
+    delta
+}
+
+/// Extracts function call-graph nodes from a single non-test `.blood` source file.
+pub fn extract_call_nodes(src: str, file_path: str, extern_names: [str]) -> Vec<FnCallNode> {
+    let nodes: Vec<FnCallNode> = []
+    if file_path.ends_with("_tests.blood") || file_path.ends_with("_spec.blood") || file_path.contains("/tests/") {
+        return nodes
+    }
+    let lines = src.lines()
+    let limit = if lines.len() < 100000u64 { lines.len() } else { 100000u64 }
+    let in_block = false
+    let in_extern = false
+    let pending_export = false
+    let active_idx: Option<u64> = .None
+    let brace_depth: i64 = 0i64
+
+    for idx in 0..limit {
+        let (code, next_block) = strip_comments_and_strings(lines[idx], in_block)
+        in_block = next_block
+        let trimmed = code.trim()
+        if trimmed.len() == 0u64 { continue }
+        let ln = idx + 1u64
+
+        if trimmed.contains("@export") || trimmed.contains("@c_fn") {
+            pending_export = true
+        }
+        if trimmed.starts_with("extern service ") {
+            if !trimmed.contains("}") { in_extern = true }
+            continue
+        }
+        if in_extern {
+            if trimmed.contains("}") { in_extern = false }
+            continue
+        }
+
+        match active_idx {
+            .None => {
+                match parse_fn_decl(trimmed) {
+                    .Some((nm, is_pub)) => {
+                        if nodes.len() < MAX_CG_NODES {
+                            let new_i = nodes.len()
+                            let callees: Vec<str> = []
+                            let sinks: Vec<str> = []
+                            // Check inline body if `{` appears on declaration line
+                            let delta = count_brace_delta(trimmed)
+                            match (try trimmed.find("{")) {
+                                .Ok(bp) => {
+                                    let tail = trimmed[bp + 1u64..trimmed.len()].clone()
+                                    extract_line_callees(tail, nm, mut callees)
+                                    detect_line_sinks(tail, extern_names, mut sinks)
+                                }
+                                .Err(_) => {}
+                            }
+                            nodes.push(FnCallNode {
+                                name: nm
+                                is_pub: is_pub
+                                is_export: pending_export
+                                file: file_path.clone()
+                                line: ln
+                                callees: callees
+                                sinks: sinks
+                            })
+                            pending_export = false
+                            if delta > 0i64 {
+                                active_idx = .Some(new_i)
+                                brace_depth = delta
+                            }
+                        }
+                    }
+                    .None => {
+                        if !trimmed.starts_with("@") {
+                            pending_export = false
+                        }
+                    }
+                }
+            }
+            .Some(ai) => {
+                let nm = nodes[ai].name.clone()
+                extract_line_callees(trimmed, nm, mut nodes[ai].callees)
+                detect_line_sinks(trimmed, extern_names, mut nodes[ai].sinks)
+                brace_depth += count_brace_delta(trimmed)
+                if brace_depth <= 0i64 {
+                    active_idx = .None
+                    brace_depth = 0i64
+                }
+            }
+        }
+    }
+    nodes
+}
+
+/// Runs bounded BFS from every `pub fn` / `@export` entrypoint across `nodes`
+/// to compute shortest witness chains to every sensitive sink.
+pub fn analyze_callgraph(nodes: [FnCallNode]) -> ReachabilityReport {
+    let n = nodes.len()
+    let key = derive_sip_key("blood-sbom:callgraph:v1", "cg-$n")
+    // Map function name -> indices (handles overloaded/same-named fns across packages)
+    let name_map: std.SecureMap<str, u64> = std.SecureMap.with_key(key)
+    for i in 0..n {
+        if !name_map.contains_str(nodes[i].name) {
+            name_map.insert(nodes[i].name.clone(), i)
+        }
+    }
+
+    let paths: Vec<ReachabilityPath> = []
+    let reached_sink_node: Vec<bool> = Vec.filled(n, false)
+    let entrypoints: u64 = 0u64
+
+    for start in 0..n {
+        if !(nodes[start].is_pub || nodes[start].is_export) {
+            continue
+        }
+        entrypoints += 1u64
+        let visited: Vec<bool> = Vec.filled(n, false)
+        let q_node: Vec<u64> = [start]
+        let q_parent: Vec<i64> = [-1i64]
+        let q_depth: Vec<u64> = [0u64]
+        visited[start] = true
+        let head: u64 = 0u64
+
+        while (head < q_node.len() && q_node.len() < MAX_CG_NODES) {
+            let u = q_node[head]
+            let depth = q_depth[head]
+            if nodes[u].sinks.len() > 0u64 {
+                reached_sink_node[u] = true
+                // Reconstruct shortest witness chain from `start` -> `u`
+                let rev: Vec<str> = []
+                loop (cur_q: i64 = head.to_i64()) {
+                    if cur_q < 0i64 { break }
+                    let ci = cur_q.to_u64()
+                    rev.push(nodes[q_node[ci]].name.clone())
+                    continue(q_parent[ci])
+                }
+                let chain: Vec<str> = []
+                let rlen = rev.len()
+                for ri in 0..rlen {
+                    chain.push(rev[rlen - 1u64 - ri].clone())
+                }
+                for sk in nodes[u].sinks {
+                    if paths.len() < MAX_CG_PATHS {
+                        let dup = for ep in paths {
+                            if ep.entry_fn == nodes[start].name && ep.sink == sk { break true }
+                        } else { false }
+                        if !dup {
+                            paths.push(ReachabilityPath {
+                                entry_fn: nodes[start].name.clone()
+                                entry_file: nodes[start].file.clone()
+                                entry_line: nodes[start].line
+                                sink: sk.clone()
+                                category: sink_category(sk)
+                                chain: chain.clone()
+                            })
+                        }
+                    }
+                }
+            }
+            if depth < MAX_CG_DEPTH {
+                for cname in nodes[u].callees {
+                    match name_map.get_cloned_str(cname) {
+                        .Some(v) => {
+                            if !visited[v] {
+                                visited[v] = true
+                                q_node.push(v)
+                                q_parent.push(head.to_i64())
+                                q_depth.push(depth + 1u64)
+                            }
+                        }
+                        .None => {}
+                    }
+                }
+            }
+            head += 1u64
+        }
+    }
+
+    let reachable_sinks: u64 = 0u64
+    let unreachable_sinks: u64 = 0u64
+    for i in 0..n {
+        if nodes[i].sinks.len() > 0u64 {
+            if reached_sink_node[i] {
+                reachable_sinks += nodes[i].sinks.len()
+            } else {
+                unreachable_sinks += nodes[i].sinks.len()
+            }
+        }
+    }
+
+    ReachabilityReport {
+        paths: paths
+        functions_indexed: n
+        entrypoints: entrypoints
+        reachable_sink_count: reachable_sinks
+        unreachable_sink_count: unreachable_sinks
+    }
+}
+
+/// Renders call-graph reachability report as deterministic JSON.
+pub fn emit_reachability_json(rr: ReachabilityReport, pretty: bool) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(123u8)
+    push_kv_u64(mut out, "functions_indexed", rr.functions_indexed, false)
+    push_kv_u64(mut out, "entrypoints", rr.entrypoints, true)
+    push_kv_u64(mut out, "reachable_sink_count", rr.reachable_sink_count, true)
+    push_kv_u64(mut out, "unreachable_sink_count", rr.unreachable_sink_count, true)
+    push_kv_key(mut out, "paths", true)
+    out.push_byte(91u8)
+    for i in 0..rr.paths.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        let p = rr.paths[i]
+        out.push_byte(123u8)
+        push_kv_str(mut out, "entry_fn", p.entry_fn, false)
+        push_kv_str(mut out, "entry_file", p.entry_file, true)
+        push_kv_u64(mut out, "entry_line", p.entry_line, true)
+        push_kv_str(mut out, "sink", p.sink, true)
+        push_kv_str(mut out, "category", p.category, true)
+        push_kv_key(mut out, "chain", true)
+        push_str_array(mut out, p.chain.view_of())
+        out.push_byte(125u8)
+    }
+    out.push_byte(93u8)
+    out.push_byte(125u8)
+    maybe_pretty(std.text.from_utf8_lossy(out.view_of()), pretty)
+}

@@ -760,9 +760,9 @@ test "CycloneDX 1.6 ingest and cross-SBOM diff" {
     assert d.net_new_caps_count == 2u64
 }
 
-test "rules catalog contains 31 unique rules and matches SARIF" {
+test "rules catalog contains 32 unique rules and matches SARIF" {
     let docs = all_rule_docs()
-    assert docs.len() == 31u64
+    assert docs.len() == 32u64
     for i in 0..docs.len() {
         for j in (i + 1u64)..docs.len() {
             assert docs[i].id != docs[j].id
@@ -847,4 +847,107 @@ test "property: archive inspector never panics on random bytes" (seed: u64, mut 
         }
         .None => assert true
     }
+}
+
+test "callgraph BFS finds shortest witness chain, handles cycles, and counts unreachable sinks" {
+    let f1 = """
+pub fn entry() {
+    step_a()
+}
+fn step_a() {
+    step_b()
+}
+fn step_b() {
+    step_a()
+    let _ = std.Unsafe
+}
+fn dead_helper() {
+    let _ = std.crypto.sha256([])
+}
+"""
+    let nodes = extract_call_nodes(f1, "cg.blood", [])
+    let rr = analyze_callgraph(nodes.view_of())
+    assert rr.functions_indexed == 4u64
+    assert rr.entrypoints == 1u64
+    assert rr.reachable_sink_count == 1u64
+    assert rr.unreachable_sink_count == 1u64
+    assert rr.paths.len() == 1u64
+    assert rr.paths[0].sink == "unsafe:std.Unsafe"
+    assert rr.paths[0].chain.len() == 3u64
+    assert rr.paths[0].chain[0] == "entry"
+    assert rr.paths[0].chain[1] == "step_a"
+    assert rr.paths[0].chain[2] == "step_b"
+}
+
+test "spdx_ingest round-trips SPDX 3.0.1 JSON-LD and diffs against CycloneDX" {
+    let b = empty_bundle("demo")
+    b.toolchain = "0.0.27"
+    b.locked_deps.push(LockedDep {
+        name: "http", url: "https://github.com/anomalyco/blood.git", version: "0.1.0",
+        ref_name: "refs/tags/v0.0.27", commit: "427981f4d5a53da52eaa1f70b75170bd23c2de46",
+        hash: "blake3:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        path: "pkg/http", deps: [], caps_declared: true, caps_mask: CAP_NET, test_only: false,
+    })
+    let base_rep = analyze_bundle(b)
+    let spdx_s = emit_spdx(base_rep, false)
+    let parsed = match parse_any_sbom_json(spdx_s) {
+        .Ok(r) => r
+        .Err(_) => { assert false; return }
+    }
+    assert parsed.root_name == "demo"
+    assert parsed.nodes.len() == 1u64
+    assert parsed.nodes[0].effective_caps == CAP_NET
+
+    // Cross-format diff: SPDX base vs CycloneDX head with widened Fs capability
+    let head_cdx = """
+{"bomFormat":"CycloneDX","specVersion":"1.6","metadata":{"component":{"name":"demo","version":"0.2.0"}},"components":[{"type":"library","name":"http","version":"0.2.0","properties":[{"name":"blood:effective_caps","value":"Fs,Net"}]}]}
+"""
+    let head_rep = match parse_any_sbom_json(head_cdx) {
+        .Ok(r) => r
+        .Err(_) => { assert false; return }
+    }
+    let d = diff_reports(parsed, head_rep)
+    assert d.widened_caps.len() == 1u64
+    assert d.net_new_caps_count == 1u64
+}
+
+test "sarif_baseline emits line-independent fingerprints and suppresses known findings" {
+    let b = empty_bundle("baseapp")
+    b.unaudited_hits.push(UnauditedHit {
+        file: "src/hash.blood", line: 10u64, module_name: "std.crypto",
+        category: "unaudited_crypto", detail: "uses std.crypto",
+    })
+    let rep1 = analyze_bundle(b)
+    let sarif1 = emit_sarif(rep1, false)
+    assert sarif1.contains("partialFingerprints")
+    let fps = match parse_sarif_fingerprints(sarif1) {
+        .Ok(xs) => xs
+        .Err(_) => { assert false; return }
+    }
+    assert fps.len() == 1u64
+
+    // Move finding down to line 42 — baseline MUST still suppress it
+    let b2 = empty_bundle("baseapp")
+    b2.unaudited_hits.push(UnauditedHit {
+        file: "src/hash.blood", line: 42u64, module_name: "std.crypto",
+        category: "unaudited_crypto", detail: "uses std.crypto",
+    })
+    let rep2 = analyze_bundle(b2)
+    let (filtered, suppressed) = apply_sarif_baseline(rep2, fps.view_of())
+    assert suppressed == 1u64
+    assert filtered.findings.len() == 0u64
+}
+
+test "CycloneDX 1.6 emits CBOM cryptographic-asset entries" {
+    let b = empty_bundle("cbom")
+    b.unaudited_hits.push(UnauditedHit {
+        file: "core/digest.blood", line: 5u64, module_name: "std.crypto",
+        category: "unaudited_crypto", detail: "digest",
+    })
+    b.tls_disabled_explicit = true
+    let rep = analyze_bundle(b)
+    let cdx = emit_cyclonedx(rep, false)
+    assert cdx.contains("\"type\":\"cryptographic-asset\"")
+    assert cdx.contains("\"cryptoProperties\"")
+    assert cdx.contains("tls.Disabled")
 }

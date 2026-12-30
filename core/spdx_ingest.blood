@@ -1,0 +1,177 @@
+// Pure-Blood SPDX 3.0.1 JSON-LD ingest for cross-format `blood-sbom diff` (caps: []).
+
+fn extract_comment_kv(comment: str, key: str) -> str {
+    let needle = "$key="
+    let start = match (try comment.find(needle)) {
+        .Ok(p) => p + needle.len()
+        .Err(_) => return ""
+    }
+    let end = match (try comment.find_from(" ", start)) {
+        .Ok(p) => p
+        .Err(_) => comment.len()
+    }
+    if end <= start { return "" }
+    comment[start..end].clone()
+}
+
+/// Parses an SPDX 3.0.1 JSON-LD document (`@context` / `@graph`) into ScanReport.
+pub fn parse_spdx_json(src: str) -> Result<ScanReport, str> {
+    let bytes = std.bytes.of_str(src)
+    let root = std.json.Cursor.new(bytes.view_of())
+    let graph_cur = match json_opt_field(root, "@graph") {
+        .Some(gc) => gc
+        .None => return .Err("SPDX JSON-LD missing @graph array")
+    }
+
+    let root_id = ""
+    let root_name = "spdx-root"
+    let root_ver = "0.0.0"
+    let toolchain = ""
+    let nodes: Vec<EffectiveNode> = []
+    let binaries: Vec<BinInfo> = []
+    let total_caps: u16 = 0u16
+
+    let cur = graph_cur
+    loop (k: u64 = 0u64) {
+        if k >= 16384u64 { break }
+        match json_next_elem(mut cur) {
+            .Some(el) => {
+                let etype = json_str_or(el, "type", "")
+                if etype == "SpdxDocument" {
+                    match json_opt_field(el, "rootElement") {
+                        .Some(rc) => {
+                            let rcur = rc
+                            match json_next_elem(mut rcur) {
+                                .Some(re0) => { root_id = json_as_str(re0) }
+                                .None => {}
+                            }
+                        }
+                        .None => {}
+                    }
+                    let nm = json_str_or(el, "name", "")
+                    if nm.len() > 0u64 { root_name = nm }
+                } else if etype == "software_Package" {
+                    let sid = json_str_or(el, "spdxId", "")
+                    let nm = json_str_or(el, "name", "")
+                    let ver = json_str_or(el, "software_packageVersion", "0.0.0")
+                    let purl = json_str_or(el, "software_packageUrl", "")
+                    let dl = json_str_or(el, "software_downloadLocation", "")
+                    let comment = json_str_or(el, "comment", "")
+                    if sid == root_id || sid.ends_with("#root") {
+                        if nm.len() > 0u64 { root_name = nm }
+                        root_ver = ver
+                        let tc = extract_comment_kv(comment, "toolchain")
+                        if tc.len() > 0u64 { toolchain = tc }
+                    } else if nm.len() > 0u64 {
+                        let caps_s = extract_comment_kv(comment, "caps")
+                        let eff_caps = parse_cdx_caps_str(caps_s)
+                        let allow_ffi = extract_comment_kv(comment, "allow_ffi") == "true"
+                        let u_crypto = extract_comment_kv(comment, "unaudited_crypto") == "true"
+                        let u_tls = extract_comment_kv(comment, "unaudited_tls") == "true"
+                        total_caps = total_caps | eff_caps
+                        nodes.push(EffectiveNode {
+                            name: nm
+                            kind: "spdx-package"
+                            version: ver
+                            purl: purl
+                            source_url: dl
+                            commit: ""
+                            hash: ""
+                            path: ""
+                            declared_caps_known: caps_s.len() > 0u64
+                            declared_caps: eff_caps
+                            effective_caps: eff_caps
+                            allow_ffi: allow_ffi
+                            has_ffi: allow_ffi
+                            uses_unsafe: false
+                            test_only: false
+                            unpinned: false
+                            uses_unaudited_crypto: u_crypto
+                            uses_unaudited_tls: u_tls
+                            deps: []
+                            grant_chain: ""
+                        })
+                    }
+                } else if etype == "software_File" {
+                    let nm = json_str_or(el, "name", "")
+                    let comment = json_str_or(el, "comment", "")
+                    let sha = ""
+                    match json_opt_field(el, "verifiedUsing") {
+                        .Some(vc) => {
+                            let vcur = vc
+                            match json_next_elem(mut vcur) {
+                                .Some(h0) => { sha = json_str_or(h0, "hashValue", "") }
+                                .None => {}
+                            }
+                        }
+                        .None => {}
+                    }
+                    let fmt = extract_comment_kv(comment, "format")
+                    let arch = extract_comment_kv(comment, "arch")
+                    if nm.len() > 0u64 {
+                        binaries.push(BinInfo {
+                            path: nm
+                            format: if fmt.len() > 0u64 { fmt } else { "file" }
+                            arch: arch
+                            sha256: sha
+                            size_bytes: 0u64
+                            imports: []
+                            exports: []
+                            risk_symbols: []
+                            rpaths: []
+                            interp: ""
+                            soname: ""
+                            min_glibc: ""
+                            isa_note: ""
+                            has_rwx: extract_comment_kv(comment, "rwx") == "true"
+                            is_pie: false
+                            has_nx: false
+                            has_aslr: false
+                            has_adhoc_sig: false
+                            is_signed: false
+                            wasm_import_count: std.num.parse_u64(extract_comment_kv(comment, "wasm_imports")) ?? 0u64
+                            wasm_max_pages: .None
+                            warnings: []
+                        })
+                    }
+                }
+                continue(k + 1u64)
+            }
+            .None => break
+        }
+    }
+
+    .Ok(ScanReport {
+        root_name: root_name
+        root_version: root_ver
+        toolchain: toolchain
+        nodes: nodes
+        thorn_packages: []
+        thorn_sources: []
+        binaries: binaries
+        archives: []
+        unaudited_hits: []
+        observed_caps: 0u16
+        recommended_caps: total_caps
+        fn_count: 0u64
+        pub_fn_count: 0u64
+        extern_syms: []
+        pkg_audits: []
+        reachability: ReachabilityReport {
+            paths: []
+            functions_indexed: 0u64
+            entrypoints: 0u64
+            reachable_sink_count: 0u64
+            unreachable_sink_count: 0u64
+        }
+        tls_disabled_explicit: false
+        tls_openssl_explicit: false
+        findings: []
+        vex: []
+        total_effective_caps: total_caps
+        has_cycles: false
+        files_scanned: 0u64
+        bytes_scanned: 0u64
+        parse_warnings: []
+    })
+}

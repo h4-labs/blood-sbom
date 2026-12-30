@@ -316,6 +316,19 @@ pub struct VexStatement {
 }
 
 @derive(Eq, Show)
+pub struct PkgCapAudit {
+    pub name: str
+    pub manifest_path: str
+    pub caps_declared: bool
+    pub declared_caps: u16
+    pub observed_caps: u16
+    pub recommended_caps: u16
+    pub overprivileged_caps: u16
+    pub fn_count: u64
+    pub pub_fn_count: u64
+}
+
+@derive(Eq, Show)
 pub struct ScanBundle {
     pub root_name: str
     pub root_version: str
@@ -331,6 +344,8 @@ pub struct ScanBundle {
     pub fn_count: u64
     pub pub_fn_count: u64
     pub extern_syms: Vec<ExternSym>
+    pub pkg_audits: Vec<PkgCapAudit>
+    pub call_nodes: Vec<FnCallNode>
     pub tls_unaudited_explicit: bool
     pub tls_disabled_explicit: bool
     pub tls_openssl_explicit: bool
@@ -356,6 +371,8 @@ pub struct ScanReport {
     pub fn_count: u64
     pub pub_fn_count: u64
     pub extern_syms: Vec<ExternSym>
+    pub pkg_audits: Vec<PkgCapAudit>
+    pub reachability: ReachabilityReport
     pub tls_disabled_explicit: bool
     pub tls_openssl_explicit: bool
     pub findings: Vec<Finding>
@@ -399,6 +416,8 @@ pub fn empty_bundle(name: str) -> ScanBundle {
         fn_count: 0u64
         pub_fn_count: 0u64
         extern_syms: []
+        pkg_audits: []
+        call_nodes: []
         tls_unaudited_explicit: false
         tls_disabled_explicit: false
         tls_openssl_explicit: false

@@ -1,0 +1,106 @@
+// Deterministic SARIF 2.1.0 partialFingerprints & baseline suppression engine (caps: []).
+// Fingerprints are line-number-independent so unrelated edits above a finding keep baselines stable.
+
+pub fn finding_fingerprint(f: Finding) -> str {
+    let raw = "${f.rule_id}|${f.component}|${f.file}|${f.evidence}"
+    let digest = sha256_str_hex(raw)
+    if digest.len() >= 32u64 {
+        digest[0..32].clone()
+    } else {
+        digest
+    }
+}
+
+/// Extracts `blood-sbom/v1` partialFingerprints (or fallback ruleId|uri) from a SARIF 2.1.0 file.
+pub fn parse_sarif_fingerprints(src: str) -> Result<Vec<str>, str> {
+    let bytes = std.bytes.of_str(src)
+    let root = std.json.Cursor.new(bytes.view_of())
+    let ver = json_str_or(root, "version", "")
+    if ver != "2.1.0" {
+        return .Err("unsupported SARIF version: '$ver' (expected 2.1.0)")
+    }
+    let fps: Vec<str> = []
+    match json_opt_field(root, "runs") {
+        .Some(rc) => {
+            let rcur = rc
+            loop (ri: u64 = 0u64) {
+                if ri >= 64u64 { break }
+                match json_next_elem(mut rcur) {
+                    .Some(run0) => {
+                        match json_opt_field(run0, "results") {
+                            .Some(resc) => {
+                                let res_cur = resc
+                                loop (k: u64 = 0u64) {
+                                    if k >= 16384u64 { break }
+                                    match json_next_elem(mut res_cur) {
+                                        .Some(res) => {
+                                            let fp = match json_opt_field(res, "partialFingerprints") {
+                                                .Some(pc) => json_str_or(pc, "blood-sbom/v1", "")
+                                                .None => ""
+                                            }
+                                            if fp.len() > 0u64 {
+                                                fps.push(fp)
+                                            } else {
+                                                let rid = json_str_or(res, "ruleId", "")
+                                                let uri = match json_opt_field(res, "locations") {
+                                                    .Some(lc) => {
+                                                        let lcur = lc
+                                                        match json_next_elem(mut lcur) {
+                                                            .Some(l0) => match json_opt_field(l0, "physicalLocation") {
+                                                                .Some(pl) => match json_opt_field(pl, "artifactLocation") {
+                                                                    .Some(al) => json_str_or(al, "uri", "")
+                                                                    .None => ""
+                                                                }
+                                                                .None => ""
+                                                            }
+                                                            .None => ""
+                                                        }
+                                                    }
+                                                    .None => ""
+                                                }
+                                                if rid.len() > 0u64 {
+                                                    fps.push("legacy:$rid|$uri")
+                                                }
+                                            }
+                                            continue(k + 1u64)
+                                        }
+                                        .None => break
+                                    }
+                                }
+                            }
+                            .None => {}
+                        }
+                        continue(ri + 1u64)
+                    }
+                    .None => break
+                }
+            }
+        }
+        .None => return .Err("SARIF missing runs array")
+    }
+    .Ok(fps)
+}
+
+/// Filters out findings already present in `baseline_fps`, returning `(filtered_report, suppressed_count)`.
+pub fn apply_sarif_baseline(report: ScanReport, baseline_fps: [str]) -> (ScanReport, u64) {
+    let key = derive_sip_key("blood-sbom:baseline:v1", report.root_name)
+    let seen: std.SecureMap<str, bool> = std.SecureMap.with_key(key)
+    for fp in baseline_fps {
+        seen.insert(fp.clone(), true)
+    }
+    let kept: Vec<Finding> = []
+    let suppressed: u64 = 0u64
+    for f in report.findings {
+        let fp = finding_fingerprint(f)
+        let loc_uri = if f.file.len() > 0u64 { f.file.clone() } else { "package.blood" }
+        let legacy = "legacy:${f.rule_id}|$loc_uri"
+        if seen.contains_str(fp) || seen.contains_str(legacy) {
+            suppressed += 1u64
+        } else {
+            kept.push(f.clone())
+        }
+    }
+    let out = report.clone()
+    out.findings = kept
+    (out, suppressed)
+}

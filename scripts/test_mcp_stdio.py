@@ -60,7 +60,7 @@ def main():
             # 1. initialize
             r1 = send_recv(proc, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
             assert r1["result"]["serverInfo"]["name"] == "blood-sbom", r1
-            assert r1["result"]["serverInfo"]["version"] == "0.4.0", r1
+            assert r1["result"]["serverInfo"]["version"] == "0.5.0", r1
 
             # 2. notification produces no response
             proc.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
@@ -70,12 +70,13 @@ def main():
             r2 = send_recv(proc, {"jsonrpc": "2.0", "id": 2, "method": "ping"})
             assert r2["result"] == {}, r2
 
-            # 4. tools/list (6 tools)
+            # 4. tools/list (8 tools)
             r3 = send_recv(proc, {"jsonrpc": "2.0", "id": 3, "method": "tools/list"})
             names = [t["name"] for t in r3["result"]["tools"]]
             expected = {
                 "sbom_scan", "sbom_inspect_binary", "sbom_least_privilege",
                 "sbom_check_advisories", "sbom_diff", "sbom_explain_rule",
+                "sbom_reachability", "sbom_fix_caps",
             }
             assert set(names) == expected, f"got {names}"
 
@@ -94,7 +95,7 @@ def main():
                 "params": {"name": "sbom_explain_rule", "arguments": {"rule_id": "all"}},
             })
             all_docs = json.loads(r4b["result"]["content"][0]["text"])
-            assert len(all_docs) == 31, f"expected 31 rules, got {len(all_docs)}"
+            assert len(all_docs) == 32, f"expected 32 rules, got {len(all_docs)}"
 
             # 7. sbom_scan (self-scan)
             r5 = send_recv(proc, {
@@ -141,6 +142,23 @@ def main():
             df = json.loads(r9["result"]["content"][0]["text"])
             assert df["net_new_caps_count"] == 1 and len(df["widened_caps"]) == 1, df
 
+            # 11b. sbom_reachability & sbom_fix_caps
+            r_cg = send_recv(proc, {
+                "jsonrpc": "2.0", "id": 91, "method": "tools/call",
+                "params": {"name": "sbom_reachability", "arguments": {"path": REPO}},
+            })
+            assert not r_cg["result"]["isError"], r_cg
+            cg = json.loads(r_cg["result"]["content"][0]["text"])
+            assert cg["functions_indexed"] > 50 and cg["entrypoints"] > 20, cg
+
+            r_fx = send_recv(proc, {
+                "jsonrpc": "2.0", "id": 92, "method": "tools/call",
+                "params": {"name": "sbom_fix_caps", "arguments": {"path": REPO, "format": "json"}},
+            })
+            assert not r_fx["result"]["isError"], r_fx
+            fx = json.loads(r_fx["result"]["content"][0]["text"])
+            assert isinstance(fx, list) and len(fx) >= 3, fx
+
             # 12. error handling: unknown method & malformed JSON
             r10 = send_recv(proc, {"jsonrpc": "2.0", "id": 10, "method": "nonexistent"})
             assert r10["error"]["code"] == -32601, r10
@@ -152,7 +170,7 @@ def main():
             proc.stdin.close()
             rc = proc.wait(timeout=10)
             assert rc == 0, f"mcp server exited {rc}, stderr={proc.stderr.read()}"
-            print("MCP STDIO OK: 12/12 checks passed (6 tools, 31 rules, CDX diff, OpenVEX, AST, ELF64, errors)")
+            print("MCP STDIO OK: 14/14 checks passed (8 tools, 32 rules, reachability, fix-caps, CDX diff, OpenVEX, AST, ELF64, errors)")
         finally:
             if proc.poll() is None:
                 proc.kill()

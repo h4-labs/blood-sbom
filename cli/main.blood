@@ -42,21 +42,61 @@ fn is_archive_magic(bytes: [u8]) -> bool {
             && bytes[4] == 99u8 && bytes[5] == 104u8 && bytes[6] == 62u8 && bytes[7] == 10u8)
 }
 
-fn absorb_blood_ast(mut bundle: ScanBundle, txt: str, path: str) {
+fn parent_dir(rel: str) -> str {
+    let idx: i64 = -1i64
+    for i in 0..rel.len() {
+        if rel.byte(i) == 47u8 { idx = i.to_i64() }
+    }
+    if idx < 0i64 { "" } else { rel[0..idx.to_u64()].clone() }
+}
+
+fn find_owning_pkg(rel: str, packages: [PackageManifest]) -> Option<u64> {
+    let best_idx: Option<u64> = .None
+    let best_len: i64 = -1i64
+    for i in 0..packages.len() {
+        let pdir = parent_dir(packages[i].manifest_path)
+        let matches = if pdir.len() == 0u64 {
+            true
+        } else {
+            rel == pdir || rel.starts_with("$pdir/")
+        }
+        if matches && pdir.len().to_i64() > best_len {
+            best_len = pdir.len().to_i64()
+            best_idx = .Some(i)
+        }
+    }
+    best_idx
+}
+
+fn absorb_blood_ast(mut bundle: ScanBundle, txt: str, path: str) -> (u16, u64, u64) {
     let ast = audit_blood_source_ast(txt, path)
     bundle.observed_caps = bundle.observed_caps | ast.observed_caps
-    bundle.fn_count += ast.functions.len()
+    let fcount = ast.functions.len()
+    let pcount: u64 = 0u64
+    bundle.fn_count += fcount
     for f in ast.functions {
-        if f.is_pub { bundle.pub_fn_count += 1u64 }
+        if f.is_pub {
+            bundle.pub_fn_count += 1u64
+            pcount += 1u64
+        }
     }
+    let ext_names: Vec<str> = []
     for es in ast.extern_syms {
+        ext_names.push(es.c_symbol.clone())
         if bundle.extern_syms.len() < 2048u64 {
             bundle.extern_syms.push(es.clone())
+        }
+    }
+    let cns = extract_call_nodes(txt, path, ext_names.view_of())
+    for cn in cns {
+        if bundle.call_nodes.len() < MAX_CG_NODES {
+            bundle.call_nodes.push(cn.clone())
         }
     }
     if ast.uses_tls_unaudited { bundle.tls_unaudited_explicit = true }
     if ast.uses_tls_disabled { bundle.tls_disabled_explicit = true }
     if ast.uses_tls_openssl { bundle.tls_openssl_explicit = true }
+    (ast.observed_caps, fcount, pcount)
 }
 
 pub fn scan_target(
@@ -125,7 +165,7 @@ pub fn scan_target(
                 }
             } else if bname.ends_with(".blood") {
                 bundle.unaudited_hits = scan_blood_source(txt, bname)
-                absorb_blood_ast(mut bundle, txt, bname)
+                let _ = absorb_blood_ast(mut bundle, txt, bname)
             }
         }
         return .Ok(analyze_bundle(bundle))
@@ -133,6 +173,7 @@ pub fn scan_target(
 
     let (entries, walk_warns) = walk_repo(target_path)
     bundle.parse_warnings = walk_warns
+    let src_texts: Vec<(str, u16, u64, u64)> = []
     let src_count: u64 = 0u64
     for e in entries {
         let full = e.0.clone()
@@ -209,7 +250,39 @@ pub fn scan_target(
                     bundle.unaudited_hits.push(h.clone())
                 }
             }
-            absorb_blood_ast(mut bundle, txt, rel)
+            let (oc, fc, pc) = absorb_blood_ast(mut bundle, txt, rel)
+            src_texts.push((rel, oc, fc, pc))
+        }
+    }
+    // Attribute observed capabilities & function counts per member package (longest dir prefix wins)
+    if bundle.packages.len() > 0u64 {
+        let p_obs: Vec<u16> = Vec.filled(bundle.packages.len(), 0u16)
+        let p_fn: Vec<u64> = Vec.filled(bundle.packages.len(), 0u64)
+        let p_pub: Vec<u64> = Vec.filled(bundle.packages.len(), 0u64)
+        for st in src_texts {
+            match find_owning_pkg(st.0, bundle.packages.view_of()) {
+                .Some(pi) => {
+                    p_obs[pi] = p_obs[pi] | st.1
+                    p_fn[pi] += st.2
+                    p_pub[pi] += st.3
+                }
+                .None => {}
+            }
+        }
+        for i in 0..bundle.packages.len() {
+            let pm = bundle.packages[i]
+            let over = if pm.caps_declared { overprivileged_caps(pm.caps_mask, p_obs[i]) } else { 0u16 }
+            bundle.pkg_audits.push(PkgCapAudit {
+                name: pm.name.clone()
+                manifest_path: pm.manifest_path.clone()
+                caps_declared: pm.caps_declared
+                declared_caps: pm.caps_mask
+                observed_caps: p_obs[i]
+                recommended_caps: p_obs[i]
+                overprivileged_caps: over
+                fn_count: p_fn[i]
+                pub_fn_count: p_pub[i]
+            })
         }
     }
     if (bundle.root_name == "." || bundle.root_name.len() == 0u64) && bundle.packages.len() > 0u64 {
@@ -220,19 +293,21 @@ pub fn scan_target(
 
 fn print_usage() needs { std.sys.Stdio } {
     let msg = """
-blood-sbom 0.4.0 - Supply-chain SBOM, OpenVEX, AST least-privilege, archive & binary auditor for Blood
+blood-sbom 0.5.0 - Supply-chain SBOM, CBOM, OpenVEX, call-graph reachability, AST, archive & binary auditor
 
 Usage:
   blood-sbom scan [PATH] [options]        Scan a repo, file, binary, or archive (default PATH=.)
   blood-sbom vex [PATH] --advisories F    Emit OpenVEX v0.2.0 correlated against advisories JSON
   blood-sbom graph [PATH] [--format FMT]  Emit capability graph (mermaid or dot)
+  blood-sbom reach [PATH] [--pretty]      Compute pub/@export call-graph reachability to sensitive sinks
+  blood-sbom fix-caps [PATH] [--format F] Emit per-package least-privilege `caps: [...]` diff (text|json)
   blood-sbom bin <FILE> [--pretty]        Inspect ELF64, Mach-O 64, PE32/PE32+, or WASM32 binary
   blood-sbom archive <FILE> [--pretty]    Inspect .tar, .tar.gz, .tar.zst, .zip, or Unix ar (.a) archive
-  blood-sbom diff <BASE.json> <HEAD.json> Diff blood-sbom snapshots OR CycloneDX 1.5/1.6/1.7 SBOMs
-  blood-sbom gate [PATH] [policy flags]   Exit non-zero if policy gate or --policy JSON fails
-  blood-sbom rules [--format json]        List all 31 BSBOM-* security and provenance rules
+  blood-sbom diff <BASE.json> <HEAD.json> Diff snapshots, CycloneDX 1.5–1.7, OR SPDX 3.0.1 JSON-LD
+  blood-sbom gate [PATH] [policy flags]   Exit non-zero if policy gate, --policy, or --baseline fails
+  blood-sbom rules [--format json]        List all 32 BSBOM-* security and provenance rules
   blood-sbom explain <RULE_ID>            Show rationale and remediation for a rule ID
-  blood-sbom mcp                          Run read-only JSON-RPC 2.0 MCP server on stdio
+  blood-sbom mcp                          Run read-only JSON-RPC 2.0 MCP server on stdio (8 tools)
   blood-sbom version                      Print version
 
 Options:
@@ -240,6 +315,7 @@ Options:
   --output, -o FILE         Write output to FILE instead of stdout
   --advisories FILE         Path to blood-advisories.json or OSV v1.6 JSON
   --policy FILE             Declarative JSON OrgPolicy file for gate/scan/bin/archive
+  --baseline FILE           SARIF 2.1.0 baseline file (suppresses previously seen partialFingerprints)
   --today YYYY-MM-DD        Reference date for policy allow_exceptions expiry (default: fail-closed)
   --pretty                  Pretty-print JSON output
   --no-source-scan          Skip scanning .blood source files (manifests/lockfiles/binaries only)
@@ -253,6 +329,17 @@ Options:
 Trust boundary: caps = [.Fs, .Stdio, .Env] (.Env solely for argv). Zero .Net, .Process, or FFI.
 """
     write_stdout(msg)
+}
+
+fn apply_baseline_file(rep: ScanReport, baseline_path: str) -> Result<(ScanReport, u64), str> needs { std.sys.Fs } {
+    if baseline_path.len() == 0u64 { return .Ok((rep.clone(), 0u64)) }
+    let txt = try { std.sys.Fs.read_text(baseline_path)? } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => return .Err("failed to read baseline SARIF: $baseline_path")
+    }
+    match parse_sarif_fingerprints(txt) {
+        .Ok(fps) => .Ok(apply_sarif_baseline(rep, fps.view_of()))
+        .Err(e) => .Err("baseline parse error: $e")
+    }
 }
 
 fn check_org_policy_file(rep: ScanReport, policy_path: str, today: str) -> Result<Vec<str>, str> needs { std.sys.Fs } {
@@ -288,12 +375,13 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let fmt = if cmd == "vex" { "vex" }
         else if cmd == "graph" { "mermaid" }
         else if cmd == "diff" { "md" }
-        else if cmd == "bin" || cmd == "archive" { "json" }
-        else if cmd == "rules" || cmd == "explain" { "text" }
+        else if cmd == "bin" || cmd == "archive" || cmd == "reach" { "json" }
+        else if cmd == "rules" || cmd == "explain" || cmd == "fix-caps" { "text" }
         else { "cdx" }
     let out_path = ""
     let adv_path = ""
     let policy_path = ""
+    let baseline_path = ""
     let today_date = "9999-12-31"
     let pretty = false
     let scan_sources = true
@@ -334,6 +422,11 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
                 policy_path = args[i + 1u64].clone()
                 i += 2u64
             }
+            "--baseline" => {
+                if i + 1u64 >= args.len() { std.sys.Stdio.eprintln("blood-sbom: --baseline requires a SARIF file"); return 2u8 }
+                baseline_path = args[i + 1u64].clone()
+                i += 2u64
+            }
             "--today" => {
                 if i + 1u64 >= args.len() { std.sys.Stdio.eprintln("blood-sbom: --today requires YYYY-MM-DD"); return 2u8 }
                 today_date = args[i + 1u64].clone()
@@ -369,6 +462,27 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
                 i += 1u64
             }
         }
+    }
+
+    if cmd == "reach" {
+        let target = if positionals.len() > 0u64 { positionals[0].clone() } else { "." }
+        let rep = match scan_target(target, adv_path, true, 2048u64) {
+            .Ok(r) => r
+            .Err(e) => { std.sys.Stdio.eprintln("blood-sbom: $e"); return 1u8 }
+        }
+        let rendered = emit_reachability_json(rep.reachability, pretty)
+        return if write_output(rendered, out_path) { 0u8 } else { 1u8 }
+    }
+
+    if cmd == "fix-caps" {
+        let target = if positionals.len() > 0u64 { positionals[0].clone() } else { "." }
+        let rep = match scan_target(target, adv_path, true, 2048u64) {
+            .Ok(r) => r
+            .Err(e) => { std.sys.Stdio.eprintln("blood-sbom: $e"); return 1u8 }
+        }
+        let raw = emit_fix_caps(rep, fmt)
+        let rendered = if fmt == "json" { maybe_pretty(raw, pretty) } else { raw }
+        return if write_output(rendered, out_path) { 0u8 } else { 1u8 }
     }
 
     if cmd == "rules" {
@@ -489,9 +603,16 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
 
     if cmd == "scan" || cmd == "vex" || cmd == "graph" || cmd == "gate" {
         let target = if positionals.len() > 0u64 { positionals[0].clone() } else { "." }
-        let rep = match scan_target(target, adv_path, scan_sources, 2048u64) {
+        let raw_rep = match scan_target(target, adv_path, scan_sources, 2048u64) {
             .Ok(r) => r
             .Err(e) => { std.sys.Stdio.eprintln("blood-sbom: $e"); return 1u8 }
+        }
+        let (rep, suppressed) = match apply_baseline_file(raw_rep, baseline_path) {
+            .Ok(pair) => pair
+            .Err(e) => { std.sys.Stdio.eprintln("blood-sbom: $e"); return 1u8 }
+        }
+        if suppressed > 0u64 {
+            std.sys.Stdio.eprintln("blood-sbom: suppressed $suppressed finding(s) matched by baseline")
         }
         if cmd != "gate" || out_path.len() > 0u64 {
             let rendered = match render_report(rep, fmt, pretty) {

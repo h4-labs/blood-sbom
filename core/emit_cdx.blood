@@ -55,7 +55,7 @@ pub fn emit_cyclonedx(report: ScanReport, pretty: bool) -> str {
     out.push_str("{\"components\":[{")
     push_kv_str(mut out, "type", "application", false)
     push_kv_str(mut out, "name", "blood-sbom", true)
-    push_kv_str(mut out, "version", "0.4.0", true)
+    push_kv_str(mut out, "version", "0.5.0", true)
     out.push_str("}]}")
 
     push_kv_key(mut out, "component", true)
@@ -72,6 +72,8 @@ pub fn emit_cyclonedx(report: ScanReport, pretty: bool) -> str {
     push_prop(mut out, "blood:recommended_caps", cap_summary(report.recommended_caps), true)
     push_prop(mut out, "blood:fn_count", "${report.fn_count}", true)
     push_prop(mut out, "blood:pub_fn_count", "${report.pub_fn_count}", true)
+    push_prop(mut out, "blood:reachable_sinks", "${report.reachability.reachable_sink_count}", true)
+    push_prop(mut out, "blood:unreachable_sinks", "${report.reachability.unreachable_sink_count}", true)
     let tls_be = if report.tls_disabled_explicit { "disabled" } else if report.tls_openssl_explicit { "openssl" } else { "default" }
     push_prop(mut out, "blood:tls_backend", tls_be, true)
     push_prop(mut out, "blood:has_cycles", if report.has_cycles { "true" } else { "false" }, true)
@@ -195,6 +197,61 @@ pub fn emit_cyclonedx(report: ScanReport, pretty: bool) -> str {
         push_prop(mut out, "archive:ar_symbol_count", "${ar.ar_symbols.len()}", true)
         push_prop(mut out, "archive:nested_binary_count", "${ar.nested_binaries.len()}", true)
         push_prop(mut out, "archive:truncated", if ar.truncated { "true" } else { "false" }, true)
+        out.push_byte(93u8)
+        out.push_byte(125u8)
+    }
+    // CycloneDX 1.6 CBOM cryptographic-asset components
+    let cbom_seen: Vec<str> = []
+    for h in report.unaudited_hits {
+        if h.category == "unaudited_crypto" || h.category == "unaudited_tls" {
+            let asset = if h.module_name == "std.hash.Blake3" { "BLAKE3 (std.hash.Blake3)" }
+                else if h.module_name == "std.crypto" { "std.crypto (pre-alpha)" }
+                else { "Blood TLS (pre-alpha)" }
+            let dup = for x in cbom_seen { if x == asset { break true } } else { false }
+            if dup { continue }
+            cbom_seen.push(asset.clone())
+            if !first_comp { out.push_byte(44u8) }
+            first_comp = false
+            let is_tls = h.category == "unaudited_tls"
+            let atype = if is_tls { "protocol" } else { "algorithm" }
+            let prim = if is_tls { "tls" } else { "hash" }
+            out.push_byte(123u8)
+            push_kv_str(mut out, "type", "cryptographic-asset", false)
+            push_kv_str(mut out, "bom-ref", "cbom:${safe_id(asset)}", true)
+            push_kv_str(mut out, "name", asset, true)
+            push_kv_key(mut out, "cryptoProperties", true)
+            out.push_byte(123u8)
+            push_kv_str(mut out, "assetType", atype, false)
+            if !is_tls {
+                push_kv_key(mut out, "algorithmProperties", true)
+                out.push_byte(123u8)
+                push_kv_str(mut out, "primitive", prim, false)
+                out.push_byte(125u8)
+            }
+            out.push_byte(125u8)
+            push_kv_key(mut out, "properties", true)
+            out.push_byte(91u8)
+            push_prop(mut out, "blood:audited", "false", false)
+            push_prop(mut out, "blood:first_location", "${h.file}:${h.line}", true)
+            out.push_byte(93u8)
+            out.push_byte(125u8)
+        }
+    }
+    if report.tls_disabled_explicit || report.tls_openssl_explicit {
+        let label = if report.tls_disabled_explicit { "tls.Disabled" } else { "tls.openssl" }
+        if !first_comp { out.push_byte(44u8) }
+        first_comp = false
+        out.push_byte(123u8)
+        push_kv_str(mut out, "type", "cryptographic-asset", false)
+        push_kv_str(mut out, "bom-ref", "cbom:${safe_id(label)}", true)
+        push_kv_str(mut out, "name", label, true)
+        push_kv_key(mut out, "cryptoProperties", true)
+        out.push_byte(123u8)
+        push_kv_str(mut out, "assetType", "protocol", false)
+        out.push_byte(125u8)
+        push_kv_key(mut out, "properties", true)
+        out.push_byte(91u8)
+        push_prop(mut out, "blood:audited", if report.tls_disabled_explicit { "disabled" } else { "openssl" }, false)
         out.push_byte(93u8)
         out.push_byte(125u8)
     }
