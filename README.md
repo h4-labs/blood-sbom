@@ -59,7 +59,7 @@ Manifests/lockfiles only (`--no-source-scan`), correlated against `hashgraph-onl
     fail-on: high
 ```
 
-Downloads the matching `v0.2.0` release archive (`linux-x86_64`, `linux-arm64`, `macos-arm64`), verifies SHA-256 against `SHA256SUMS.txt` fail-closed, writes a Markdown step summary, and gates CI on policy violations.
+Downloads the matching `v0.2.0` release archive (`linux-x86_64`, `linux-arm64`), verifies SHA-256 against `SHA256SUMS.txt` fail-closed, writes a Markdown step summary, and gates CI on policy violations. (On macOS arm64, build from source in seconds with `blood build main --release -o blood-sbom`.)
 
 ## Quickstart
 
