@@ -551,6 +551,26 @@ pub fn analyze_bundle(bundle: ScanBundle) -> ScanReport {
                     line: 1u64
                     evidence: bi.sha256.clone()
                 })
+            } else if w.contains("DT_FLAGS_1") {
+                findings.push(Finding {
+                    rule_id: "BSBOM-BIN-004"
+                    severity: .Medium
+                    message: w.clone()
+                    component: bi.path.clone()
+                    file: bi.path.clone()
+                    line: 1u64
+                    evidence: bi.sha256.clone()
+                })
+            } else if w.contains("Mach-O encrypted payload") {
+                findings.push(Finding {
+                    rule_id: "BSBOM-BIN-005"
+                    severity: .Medium
+                    message: w.clone()
+                    component: bi.path.clone()
+                    file: bi.path.clone()
+                    line: 1u64
+                    evidence: bi.sha256.clone()
+                })
             }
         }
         for rs in bi.risk_symbols {

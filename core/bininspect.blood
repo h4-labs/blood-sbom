@@ -230,6 +230,14 @@ fn inspect_elf64(b: [u8], path: str, sha: str) -> BinInfo {
             else if tag == 5u64 { strtab_va = val }
             else if tag == 14u64 { soname_off = .Some(val) }
             else if tag == 15u64 || tag == 29u64 { rpath_offs.push(val) }
+            else if tag == 0x6ffffffbu64 {
+                if (val & 0x20u64) != 0u64 {
+                    warnings.push("ELF DT_FLAGS_1 sets DF_1_INITFIRST (pre-init load-order surface)")
+                }
+                if (val & 0x400u64) != 0u64 {
+                    warnings.push("ELF DT_FLAGS_1 sets DF_1_INTERPOSE (symbol interposition surface)")
+                }
+            }
         }
         let strtab_off: u64 = 0u64
         let strtab_found = for si in 0..seg_vaddr.len() {
@@ -391,6 +399,13 @@ fn inspect_macho64(b: [u8], path: str, sha: str, le: bool) -> BinInfo {
                 if rp.starts_with("/tmp") || rp == "." {
                     warnings.push("Mach-O contains potentially unsafe LC_RPATH: $rp")
                 }
+            }
+        } else if (cmd == 0x2cu32 || cmd == 0x21u32) && cmdsize >= 20u64 {
+            let cryptoff = if le { rd_u32_le(b, pos + 8u64) ?? 0u32 } else { rd_u32_be(b, pos + 8u64) ?? 0u32 }
+            let cryptsz = if le { rd_u32_le(b, pos + 12u64) ?? 0u32 } else { rd_u32_be(b, pos + 12u64) ?? 0u32 }
+            let cryptid = if le { rd_u32_le(b, pos + 16u64) ?? 0u32 } else { rd_u32_be(b, pos + 16u64) ?? 0u32 }
+            if cryptid != 0u32 {
+                warnings.push("Mach-O encrypted payload detected (cryptid=$cryptid, off=$cryptoff, sz=$cryptsz B)")
             }
         } else if cmd == 0x1du32 {
             is_signed = true

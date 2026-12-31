@@ -152,6 +152,14 @@ pub fn all_rule_docs() -> Vec<RuleDoc> {
             tags: ["blood-0.0.28", "crypto", "openssl", "supply-chain"],
             rationale: "Per Blood 0.0.28 release notes, `pkg/quic` still uses `ngtcp2` with system OpenSSL rather than the static `awslc` backend.",
             remediation: "Track system OpenSSL CVEs separately for `quic` consumers and verify runtime library pinning." },
+        RuleDoc { id: "BSBOM-BIN-004", title: "ELF loader interpose or init-first flag", severity: "medium",
+            tags: ["binary", "elf", "loader", "cwe-427"],
+            rationale: "ELF `DT_FLAGS_1` sets `DF_1_INITFIRST` or `DF_1_INTERPOSE`, altering dynamic loader initialization order or symbol resolution across linked components.",
+            remediation: "Verify whether the shared library intentionally interposes symbols or runs before other initializers; remove unnecessary linker flags (`-z initfirst`, `-z interpose`)." },
+        RuleDoc { id: "BSBOM-BIN-005", title: "Encrypted Mach-O payload", severity: "medium",
+            tags: ["binary", "macho", "opaque", "cbom"],
+            rationale: "`LC_ENCRYPTION_INFO` or `LC_ENCRYPTION_INFO_64` reports a non-zero `cryptid`, leaving executable segments opaque to static CBOM and risk-symbol inspection.",
+            remediation: "Inspect an authorized unencrypted build artifact before release and record provenance separately." },
     ]
 }
 
