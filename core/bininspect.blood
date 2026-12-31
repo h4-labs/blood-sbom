@@ -503,6 +503,11 @@ fn inspect_pe(b: [u8], path: str, sha: str) -> BinInfo {
         _ => "pe($machine)"
     }
     let nsec = (rd_u16_le(b, pe_off + 6u64) ?? 0u16).to_u64()
+    let symtab_off = (rd_u32_le(b, pe_off + 12u64) ?? 0u32).to_u64()
+    let nsyms = (rd_u32_le(b, pe_off + 16u64) ?? 0u32).to_u64()
+    if symtab_off > 0u64 && nsyms > 0u64 && symtab_off < b.len() && nsyms <= (b.len() - symtab_off) / 18u64 {
+        warnings.push("PE COFF symbol table present ($nsyms symbols)")
+    }
     let opt_sz = (rd_u16_le(b, pe_off + 20u64) ?? 0u16).to_u64()
     let opt_off = pe_off + 24u64
     let sec_off = opt_off + opt_sz
@@ -544,6 +549,14 @@ fn inspect_pe(b: [u8], path: str, sha: str) -> BinInfo {
             let sec_dir_sz = (rd_u32_le(b, dd_off + 36u64) ?? 0u32).to_u64()
             if sec_dir_off > 0u64 && sec_dir_sz > 0u64 {
                 is_signed = true
+            }
+            let min_tls_sz: u64 = if is_pe64 { 40u64 } else { 24u64 }
+            if dd_off + 80u64 <= sec_off && dd_off + 80u64 <= b.len() {
+                let tls_rva = (rd_u32_le(b, dd_off + 72u64) ?? 0u32).to_u64()
+                let tls_sz = (rd_u32_le(b, dd_off + 76u64) ?? 0u32).to_u64()
+                if tls_rva > 0u64 && tls_sz >= min_tls_sz {
+                    warnings.push("PE defines TLS directory (pre-entry callback surface)")
+                }
             }
             // DataDirectory[0]: Export Directory function names
             if exp_rva > 0u64 {

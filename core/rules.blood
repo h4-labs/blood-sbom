@@ -160,6 +160,14 @@ pub fn all_rule_docs() -> Vec<RuleDoc> {
             tags: ["binary", "macho", "opaque", "cbom"],
             rationale: "`LC_ENCRYPTION_INFO` or `LC_ENCRYPTION_INFO_64` reports a non-zero `cryptid`, leaving executable segments opaque to static CBOM and risk-symbol inspection.",
             remediation: "Inspect an authorized unencrypted build artifact before release and record provenance separately." },
+        RuleDoc { id: "BSBOM-BIN-006", title: "Unstripped PE COFF symbol table", severity: "low",
+            tags: ["binary", "pe", "symbols", "cwe-540"],
+            rationale: "PE release artifacts retaining a COFF symbol table expose internal symbol and function names, simplifying reverse engineering.",
+            remediation: "Strip release PE symbol tables (e.g., `-s` / `/DEBUG:NONE`) or move debug metadata to separate symbol storage." },
+        RuleDoc { id: "BSBOM-BIN-007", title: "PE TLS directory pre-entry surface", severity: "medium",
+            tags: ["binary", "pe", "tls", "attack.t1027.002", "cwe-506"],
+            rationale: "PE DataDirectory[9] (TLS Directory) can register callbacks that execute before the binary entry point.",
+            remediation: "Verify TLS callbacks in third-party PE binaries using static analysis and reject unexpected pre-entry hooks." },
     ]
 }
 
