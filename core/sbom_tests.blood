@@ -763,7 +763,7 @@ test "CycloneDX 1.6 ingest and cross-SBOM diff" {
 
 test "rules catalog contains 39 unique rules and matches SARIF" {
     let docs = all_rule_docs()
-    assert docs.len() == 39u64
+    assert docs.len() == 41u64
     for i in 0..docs.len() {
         for j in (i + 1u64)..docs.len() {
             assert docs[i].id != docs[j].id
@@ -1019,7 +1019,7 @@ test "CycloneDX 1.6 CBOM includes native OpenSSL binary symbols" {
 
 test "rule tags, CWE taxonomy, and SARIF properties.tags" {
     let docs = all_rule_docs()
-    assert docs.len() == 39u64
+    assert docs.len() == 41u64
     for d in docs {
         assert d.tags.len() >= 2u64
     }
@@ -1283,4 +1283,40 @@ test "v1.1.0 PE COFF symbols and TLS directory emit BSBOM-BIN-006 and 007" {
         if w.contains("PE defines TLS directory") { saw_tls = true }
     }
     assert saw_coff && saw_tls
+}
+
+test "v1.2.0 PE missing relocs and ELF unsafe debuglink emit warnings" {
+    let pe = std.bytes.Bytes.new()
+    for _ in 0u64..0x180u64 { pe.push_byte(0u8) }
+    pe.set(0u64, 0x4du8); pe.set(1u64, 0x5au8)
+    pe.put_u32_le(0x3cu64, 0x40u32)
+    pe.set(0x40u64, 0x50u8); pe.set(0x41u64, 0x45u8)
+    pe.put_u16_le(0x44u64, 0x8664u16)
+    pe.put_u16_le(0x54u64, 0xf0u16)
+    pe.put_u16_le(0x58u64, 0x20bu16)
+    pe.put_u16_le(0x9eu64, 0x0040u16) // DYNAMIC_BASE
+    pe.put_u32_le(0xc4u64, 16u32)
+    let pbi = inspect_binary(pe.view_of(), "noreloc.exe")
+    let saw_reloc = for w in pbi.warnings { if w.contains("without base relocations") { break true } } else { false }
+    assert saw_reloc
+
+    let fname = "../evil.debug"
+    let sname = ".gnu_debuglink"
+    let elf = std.bytes.Bytes.new()
+    for _ in 0u64..0x180u64 { elf.push_byte(0u8) }
+    elf.set(0u64, 0x7fu8); elf.set(1u64, 0x45u8); elf.set(2u64, 0x4cu8); elf.set(3u64, 0x46u8)
+    elf.set(4u64, 2u8); elf.set(5u64, 1u8)
+    elf.put_u16_le(16u64, 3u16); elf.put_u16_le(18u64, 62u16)
+    elf.put_u64_le(40u64, 0x40u64)
+    elf.put_u16_le(58u64, 64u16); elf.put_u16_le(60u64, 3u16); elf.put_u16_le(62u64, 2u16)
+    elf.put_u32_le(0x80u64, 1u32); elf.put_u32_le(0x84u64, 1u32)
+    elf.put_u64_le(0x98u64, 0x100u64); elf.put_u64_le(0xa0u64, 20u64)
+    elf.put_u32_le(0xc4u64, 3u32)
+    elf.put_u64_le(0xd8u64, 0x140u64); elf.put_u64_le(0xe0u64, 32u64)
+    for i in 0..fname.len() { elf.set(0x100u64 + i, fname.byte(i)) }
+    elf.put_u32_le(0x110u64, 0xdeadbeefu32)
+    for i in 0..sname.len() { elf.set(0x141u64 + i, sname.byte(i)) }
+    let ebi = inspect_binary(elf.view_of(), "dbg.so")
+    let saw_dbg = for w in ebi.warnings { if w.contains("ELF .gnu_debuglink references unsafe path") { break true } } else { false }
+    assert saw_dbg
 }

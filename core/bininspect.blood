@@ -161,6 +161,7 @@ fn inspect_elf64(b: [u8], path: str, sha: str) -> BinInfo {
     let e_phnum = (if le { rd_u16_le(b, 56u64) ?? 0u16 } else { rd_u16_be(b, 56u64) ?? 0u16 }).to_u64()
     let e_shentsize = (if le { rd_u16_le(b, 58u64) ?? 0u16 } else { rd_u16_be(b, 58u64) ?? 0u16 }).to_u64()
     let e_shnum = (if le { rd_u16_le(b, 60u64) ?? 0u16 } else { rd_u16_be(b, 60u64) ?? 0u16 }).to_u64()
+    let e_shstrndx = (if le { rd_u16_le(b, 62u64) ?? 0u16 } else { rd_u16_be(b, 62u64) ?? 0u16 }).to_u64()
 
     let seg_vaddr: Vec<u64> = []
     let seg_off: Vec<u64> = []
@@ -268,16 +269,35 @@ fn inspect_elf64(b: [u8], path: str, sha: str) -> BinInfo {
 
     // Scan section headers for SHT_NOTE, SHT_STRTAB (GLIBC_*), and SHT_DYNSYM (11) / SHT_SYMTAB (2)
     let min_glibc = ""
+    let shstr_off: u64 = 0u64
+    let shstr_sz: u64 = 0u64
+    if e_shoff > 0u64 && e_shentsize >= 64u64 && e_shstrndx < e_shnum {
+        let sso = e_shoff + e_shstrndx * e_shentsize
+        if sso + 64u64 <= b.len() {
+            shstr_off = if le { rd_u64_le(b, sso + 24u64) ?? 0u64 } else { rd_u64_be(b, sso + 24u64) ?? 0u64 }
+            shstr_sz = if le { rd_u64_le(b, sso + 32u64) ?? 0u64 } else { rd_u64_be(b, sso + 32u64) ?? 0u64 }
+        }
+    }
     let sh_limit = if e_shnum < 256u64 { e_shnum } else { 256u64 }
     if e_shentsize >= 64u64 && e_shoff > 0u64 {
         for i in 0..sh_limit {
             let soff = e_shoff + i * e_shentsize
             if soff + 64u64 > b.len() { break }
+            let sh_name = (if le { rd_u32_le(b, soff) ?? 0u32 } else { rd_u32_be(b, soff) ?? 0u32 }).to_u64()
             let sh_type = if le { rd_u32_le(b, soff + 4u64) ?? 0u32 } else { rd_u32_be(b, soff + 4u64) ?? 0u32 }
             let data_off = if le { rd_u64_le(b, soff + 24u64) ?? 0u64 } else { rd_u64_be(b, soff + 24u64) ?? 0u64 }
             let data_sz = if le { rd_u64_le(b, soff + 32u64) ?? 0u64 } else { rd_u64_be(b, soff + 32u64) ?? 0u64 }
             let sh_link = (if le { rd_u32_le(b, soff + 40u64) ?? 0u32 } else { rd_u32_be(b, soff + 40u64) ?? 0u32 }).to_u64()
             let sh_entsize = if le { rd_u64_le(b, soff + 56u64) ?? 0u64 } else { rd_u64_be(b, soff + 56u64) ?? 0u64 }
+            if shstr_sz > 0u64 && sh_name < shstr_sz && shstr_off + sh_name < b.len() && data_sz >= 8u64 && data_sz <= 1024u64 && data_off < b.len() && data_sz <= b.len() - data_off {
+                let sname = rd_cstr(b, shstr_off + sh_name, 32u64)
+                if sname == ".gnu_debuglink" {
+                    let df = rd_cstr(b, data_off, if data_sz < 256u64 { data_sz } else { 256u64 })
+                    if df.len() > 0u64 && (df.contains("/") || df.contains("..") || df.contains("\\")) {
+                        warnings.push("ELF .gnu_debuglink references unsafe path: $df")
+                    }
+                }
+            }
             if sh_type == 7u32 && isa_note.len() == 0u64 {
                 let found = parse_gnu_isa_note(b, data_off, data_sz, le)
                 if found.len() > 0u64 { isa_note = found }
@@ -549,6 +569,13 @@ fn inspect_pe(b: [u8], path: str, sha: str) -> BinInfo {
             let sec_dir_sz = (rd_u32_le(b, dd_off + 36u64) ?? 0u32).to_u64()
             if sec_dir_off > 0u64 && sec_dir_sz > 0u64 {
                 is_signed = true
+            }
+            if has_aslr && dd_off + 48u64 <= sec_off && dd_off + 48u64 <= b.len() {
+                let reloc_rva = (rd_u32_le(b, dd_off + 40u64) ?? 0u32).to_u64()
+                let reloc_sz = (rd_u32_le(b, dd_off + 44u64) ?? 0u32).to_u64()
+                if reloc_rva == 0u64 || reloc_sz == 0u64 {
+                    warnings.push("PE sets DYNAMIC_BASE without base relocations (ASLR ineffective)")
+                }
             }
             let min_tls_sz: u64 = if is_pe64 { 40u64 } else { 24u64 }
             if dd_off + 80u64 <= sec_off && dd_off + 80u64 <= b.len() {

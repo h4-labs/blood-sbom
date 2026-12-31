@@ -168,6 +168,14 @@ pub fn all_rule_docs() -> Vec<RuleDoc> {
             tags: ["binary", "pe", "tls", "attack.t1027.002", "cwe-506"],
             rationale: "PE DataDirectory[9] (TLS Directory) can register callbacks that execute before the binary entry point.",
             remediation: "Verify TLS callbacks in third-party PE binaries using static analysis and reject unexpected pre-entry hooks." },
+        RuleDoc { id: "BSBOM-BIN-008", title: "PE ASLR enabled without base relocations", severity: "medium",
+            tags: ["binary", "pe", "aslr", "cwe-693"],
+            rationale: "Setting DYNAMIC_BASE without a non-empty .reloc directory (DataDirectory[5]) prevents relocation and undermines ASLR.",
+            remediation: "Rebuild release PE artifacts with base relocations preserved (`/DYNAMICBASE` without stripping `.reloc`)." },
+        RuleDoc { id: "BSBOM-BIN-009", title: "ELF .gnu_debuglink traversal or absolute path", severity: "medium",
+            tags: ["binary", "elf", "debuglink", "cwe-427"],
+            rationale: "An ELF .gnu_debuglink section containing `/`, `..`, or `\\` can direct debuggers toward unintended external paths.",
+            remediation: "Strip debuglink references or emit bare filenames pointing strictly to trusted local debug symbol stores." },
     ]
 }
 
