@@ -316,7 +316,7 @@ fn handle_mcp_line(line: str) needs { std.sys.Fs, std.sys.Stdio } {
     }
     match method {
         "initialize" => {
-            mcp_result_raw(id_raw, "{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"blood-sbom\",\"version\":\"${VERSION}\"}}")
+            mcp_result_raw(id_raw, "{\"protocolVersion\":\"2026-07-28\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"blood-sbom\",\"version\":\"${VERSION}\"}}")
         }
         "ping" => mcp_result_raw(id_raw, "{}")
         "tools/list" => mcp_result_raw(id_raw, tools_list_json())

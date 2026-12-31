@@ -52,7 +52,7 @@ Full source + manifest/lockfile scans correlated against `hashgraph-online/blood
 ## GitHub Action
 
 ```yaml
-- uses: h4-labs/blood-sbom@v1.3.0
+- uses: h4-labs/blood-sbom@v1.3.1
   with:
     path: .
     format: sarif
@@ -65,7 +65,7 @@ Full source + manifest/lockfile scans correlated against `hashgraph-online/blood
     fail-on: high
 ```
 
-Downloads the matching `v1.3.0` release archive (`linux-x86_64`, `linux-arm64`), verifies SHA-256 against `SHA256SUMS.txt` fail-closed, writes a Markdown step summary, and gates CI on policy violations.
+Downloads the matching `v1.3.1` release archive (`linux-x86_64`, `linux-arm64`), verifies SHA-256 against `SHA256SUMS.txt` fail-closed, writes a Markdown step summary, and gates CI on policy violations.
 
 ## Quickstart
 
