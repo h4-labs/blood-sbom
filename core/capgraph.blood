@@ -611,6 +611,26 @@ pub fn analyze_bundle(bundle: ScanBundle) -> ScanReport {
                     line: 1u64
                     evidence: bi.sha256.clone()
                 })
+            } else if w.contains("LC_LOAD_UPWARD_DYLIB") || w.contains("LC_LAZY_LOAD_DYLIB") {
+                findings.push(Finding {
+                    rule_id: "BSBOM-BIN-010"
+                    severity: .Medium
+                    message: w.clone()
+                    component: bi.path.clone()
+                    file: bi.path.clone()
+                    line: 1u64
+                    evidence: bi.sha256.clone()
+                })
+            } else if w.contains("potentially unsafe RPATH/RUNPATH") || w.contains("potentially unsafe LC_RPATH") {
+                findings.push(Finding {
+                    rule_id: "BSBOM-BIN-011"
+                    severity: .High
+                    message: w.clone()
+                    component: bi.path.clone()
+                    file: bi.path.clone()
+                    line: 1u64
+                    evidence: bi.sha256.clone()
+                })
             }
         }
         for rs in bi.risk_symbols {

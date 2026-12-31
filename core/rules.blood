@@ -176,6 +176,14 @@ pub fn all_rule_docs() -> Vec<RuleDoc> {
             tags: ["binary", "elf", "debuglink", "cwe-427"],
             rationale: "An ELF .gnu_debuglink section containing `/`, `..`, or `\\` can direct debuggers toward unintended external paths.",
             remediation: "Strip debuglink references or emit bare filenames pointing strictly to trusted local debug symbol stores." },
+        RuleDoc { id: "BSBOM-BIN-010", title: "Mach-O upward or lazy dylib load command", severity: "medium",
+            tags: ["binary", "macho", "loader", "attack.t1574.006", "cwe-427"],
+            rationale: "`LC_LOAD_UPWARD_DYLIB` (`0x80000023`) and `LC_LAZY_LOAD_DYLIB` (`0x20`) alter standard load-order resolution and delay binding.",
+            remediation: "Audit upward/lazy dylib paths for unexpected targets, verify codesigning, and prefer explicit `@rpath`-constrained loads." },
+        RuleDoc { id: "BSBOM-BIN-011", title: "Unsafe ELF/Mach-O runtime library search path", severity: "high",
+            tags: ["binary", "elf", "macho", "rpath", "attack.t1574.006", "cwe-427"],
+            rationale: "Relative (`.`), parent-traversing (`$$ORIGIN/..`), or world-writable (`/tmp`, `/var/tmp`, `/dev/shm`) RPATH/RUNPATH/LC_RPATH entries allow library hijacking.",
+            remediation: "Replace unsafe RPATH/LC_RPATH entries with absolute immutable install paths or strict `$$ORIGIN` subdirectories." },
     ]
 }
 
