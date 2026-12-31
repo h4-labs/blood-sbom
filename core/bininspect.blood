@@ -260,7 +260,7 @@ fn inspect_elf64(b: [u8], path: str, sha: str) -> BinInfo {
             for roff in rpath_offs {
                 let s = rd_cstr(b, strtab_off + roff, 512u64)
                 push_unique(mut rpaths, s)
-                if s.contains("$$ORIGIN/..") || s.starts_with("/tmp") || s == "." {
+                if s.contains("$$ORIGIN/..") || s.starts_with("/tmp") || s.starts_with("/var/tmp") || s.starts_with("/dev/shm") || s == "." {
                     warnings.push("ELF contains potentially unsafe RPATH/RUNPATH: $s")
                 }
             }
@@ -406,17 +406,23 @@ fn inspect_macho64(b: [u8], path: str, sha: str, le: bool) -> BinInfo {
         let cmd = if le { rd_u32_le(b, pos) ?? 0u32 } else { rd_u32_be(b, pos) ?? 0u32 }
         let cmdsize = (if le { rd_u32_le(b, pos + 4u64) ?? 0u32 } else { rd_u32_be(b, pos + 4u64) ?? 0u32 }).to_u64()
         if cmdsize < 8u64 || pos + cmdsize > b.len() { break }
-        if cmd == 0xcu32 || cmd == 0x80000018u32 || cmd == 0x8000001fu32 {
+        if cmd == 0xcu32 || cmd == 0x80000018u32 || cmd == 0x8000001fu32 || cmd == 0x80000023u32 || cmd == 0x20u32 {
             let name_off = (if le { rd_u32_le(b, pos + 8u64) ?? 0u32 } else { rd_u32_be(b, pos + 8u64) ?? 0u32 }).to_u64()
             if name_off >= 8u64 && name_off < cmdsize {
-                push_unique(mut imports, rd_cstr(b, pos + name_off, cmdsize - name_off))
+                let dylib = rd_cstr(b, pos + name_off, cmdsize - name_off)
+                push_unique(mut imports, dylib)
+                if cmd == 0x80000023u32 {
+                    warnings.push("Mach-O upward dylib load (LC_LOAD_UPWARD_DYLIB): $dylib")
+                } else if cmd == 0x20u32 {
+                    warnings.push("Mach-O lazy dylib load (LC_LAZY_LOAD_DYLIB): $dylib")
+                }
             }
         } else if cmd == 0x8000001cu32 {
             let name_off = (if le { rd_u32_le(b, pos + 8u64) ?? 0u32 } else { rd_u32_be(b, pos + 8u64) ?? 0u32 }).to_u64()
             if name_off >= 8u64 && name_off < cmdsize {
                 let rp = rd_cstr(b, pos + name_off, cmdsize - name_off)
                 push_unique(mut rpaths, rp)
-                if rp.starts_with("/tmp") || rp == "." {
+                if rp.starts_with("/tmp") || rp.starts_with("/var/tmp") || rp.starts_with("/dev/shm") || rp == "." {
                     warnings.push("Mach-O contains potentially unsafe LC_RPATH: $rp")
                 }
             }

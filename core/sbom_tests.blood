@@ -763,7 +763,7 @@ test "CycloneDX 1.6 ingest and cross-SBOM diff" {
 
 test "rules catalog contains 39 unique rules and matches SARIF" {
     let docs = all_rule_docs()
-    assert docs.len() == 41u64
+    assert docs.len() == 43u64
     for i in 0..docs.len() {
         for j in (i + 1u64)..docs.len() {
             assert docs[i].id != docs[j].id
@@ -1019,7 +1019,7 @@ test "CycloneDX 1.6 CBOM includes native OpenSSL binary symbols" {
 
 test "rule tags, CWE taxonomy, and SARIF properties.tags" {
     let docs = all_rule_docs()
-    assert docs.len() == 41u64
+    assert docs.len() == 43u64
     for d in docs {
         assert d.tags.len() >= 2u64
     }
@@ -1319,4 +1319,41 @@ test "v1.2.0 PE missing relocs and ELF unsafe debuglink emit warnings" {
     let ebi = inspect_binary(elf.view_of(), "dbg.so")
     let saw_dbg = for w in ebi.warnings { if w.contains("ELF .gnu_debuglink references unsafe path") { break true } } else { false }
     assert saw_dbg
+}
+
+test "v1.3.0 Mach-O upward/lazy dylib and unsafe LC_RPATH emit warnings" {
+    let m = std.bytes.Bytes.new()
+    for _ in 0u64..0x120u64 { m.push_byte(0u8) }
+    // MH_MAGIC_64 LE
+    m.put_u32_le(0u64, 0xfeedfacfu32)
+    m.put_u32_le(4u64, 0x0100000cu32) // arm64
+    m.put_u32_le(12u64, 2u32) // MH_EXECUTE
+    m.put_u32_le(16u64, 3u32) // ncmds = 3
+    m.put_u32_le(24u64, 0x00200000u32) // MH_PIE
+    // cmd 1: LC_LOAD_UPWARD_DYLIB at 0x20, size 48
+    m.put_u32_le(0x20u64, 0x80000023u32)
+    m.put_u32_le(0x24u64, 48u32)
+    m.put_u32_le(0x28u64, 24u32)
+    let u1 = "@rpath/libup.dylib"
+    for i in 0..u1.len() { m.set(0x38u64 + i, u1.byte(i)) }
+    // cmd 2: LC_LAZY_LOAD_DYLIB at 0x50, size 48
+    m.put_u32_le(0x50u64, 0x20u32)
+    m.put_u32_le(0x54u64, 48u32)
+    m.put_u32_le(0x58u64, 24u32)
+    let u2 = "@rpath/liblazy.dylib"
+    for i in 0..u2.len() { m.set(0x68u64 + i, u2.byte(i)) }
+    // cmd 3: LC_RPATH at 0x80, size 32 -> "/var/tmp/hijack"
+    m.put_u32_le(0x80u64, 0x8000001cu32)
+    m.put_u32_le(0x84u64, 32u32)
+    m.put_u32_le(0x88u64, 12u32)
+    let rp = "/var/tmp/hijack"
+    for i in 0..rp.len() { m.set(0x8cu64 + i, rp.byte(i)) }
+
+    let bi = inspect_binary(m.view_of(), "upward.macho")
+    let saw_up = for w in bi.warnings { if w.contains("LC_LOAD_UPWARD_DYLIB") { break true } } else { false }
+    let saw_lazy = for w in bi.warnings { if w.contains("LC_LAZY_LOAD_DYLIB") { break true } } else { false }
+    let saw_rp = for w in bi.warnings { if w.contains("potentially unsafe LC_RPATH") { break true } } else { false }
+    assert saw_up && saw_lazy && saw_rp
+    assert explain_rule("BSBOM-BIN-010").is_some()
+    assert explain_rule("BSBOM-BIN-011").is_some()
 }

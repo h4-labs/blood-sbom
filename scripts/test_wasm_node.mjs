@@ -148,8 +148,8 @@ console.log(`PASS [wasm-node 5]: .tar.gz inside wasm32 -> entries=${archSnap.arc
 
 // 6. Verify SARIF 2.1.0 exposes all 35 rules from WASM
 const sarif = JSON.parse(callScan(enc.encode(sampleLock), "package.lock", "sarif"));
-if (sarif.runs[0].tool.driver.rules.length !== 41) {
-  throw new Error(`expected 41 SARIF rules in WASM, got ${sarif.runs[0].tool.driver.rules.length}`);
+if (sarif.runs[0].tool.driver.rules.length !== 43) {
+  throw new Error(`expected 43 SARIF rules in WASM, got ${sarif.runs[0].tool.driver.rules.length}`);
 }
-console.log("PASS [wasm-node 6]: SARIF 2.1.0 rules=41 inside wasm32");
+console.log("PASS [wasm-node 6]: SARIF 2.1.0 rules=43 inside wasm32");
 console.log("ALL WASM32 NODE RUNTIME TESTS PASSED");
