@@ -1,5 +1,7 @@
 # blood-sbom
 
+[![BloodPkg](https://bloodpkg.org/badge/h4-labs/blood-sbom.svg)](https://bloodpkg.org/pkg/h4-labs/blood-sbom/)
+
 Supply-chain SBOM, CBOM, OpenVEX, cross-file call-graph reachability, per-package AST least-privilege auditor, archive & binary hardening inspector, declarative policy engine, SARIF baseline gating, and read-only stdio MCP server for the [Blood](https://github.com/anomalyco/blood) ecosystem — written in pure Blood (`0.0.27`).
 
 - **Zero external Blood dependencies:** `core/` declares `deps: []`, `caps: []`, and `test_caps: []`.
