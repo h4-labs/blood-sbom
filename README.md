@@ -4,7 +4,7 @@ Supply-chain SBOM, CBOM, OpenVEX, cross-file call-graph reachability, per-packag
 
 - **Zero external Blood dependencies:** `core/` declares `deps: []`, `caps: []`, and `test_caps: []`.
 - **Compiler-enforced minimal CLI & MCP server:** `cli/` declares `caps: [.Fs, .Stdio, .Env]` (`.Env` solely for `std.os.args()`). Zero `.Net`, zero `.Process`, zero `allow_ffi`. Proven by 9 compile-time negative-control packages (`tests/run_leak_controls.sh`).
-- **Freestanding zero-import WebAssembly workbench:** `wasm/` compiles bit-for-bit reproducibly to `blood-sbom.wasm` (**0 host imports**, `887,381 B` raw), powering the 8-tab offline workbench at [h4-labs.github.io/blood-sbom](https://h4-labs.github.io/blood-sbom/) (`web/index.html`, strict CSP, zero external requests).
+- **Freestanding zero-import WebAssembly workbench:** `wasm/` compiles bit-for-bit reproducibly to `blood-sbom.wasm` (**0 host imports**, `892,670 B` release / `896,485 B` local raw), powering the 8-tab offline workbench at [h4-labs.github.io/blood-sbom](https://h4-labs.github.io/blood-sbom/) (`web/index.html`, strict CSP, zero external requests).
 - **Reusable GitHub Action & SHA-pinned CI:** drop-in `action.yml` supporting `--policy`, `--baseline`, and `--today` expiry enforcement, pinned to immutable 40-hex commit SHAs.
 - **Day-0 Blood `0.0.28` & `0.0.27` alignment:** detects Blood `0.0.28` statically linked `tls.awslc` / `crypto.awslc` backends and `anomaly_awslc_*` (AWS-LC `v5.19.0`) / `anomaly_argon2_*` (Argon2 `20190702`) native symbols in CycloneDX 1.6 CBOM (labeled honestly as `awslc_unaudited` / `native_awslc` / `native_argon2`), flags removed `0.0.27` `tls.openssl` / `crypto.openssl` references (`BSBOM-CRYPTO-003`), recognizes `tls.Unaudited` / `tls.Disabled`, flags root `Grant` entries missing `source:` (`BSBOM-GRANT-001`), extracts `Ffi.archives` paths + Unix `ar` (`.a`) symbol tables, and handles `wasm32` post-trap instance retirement cleanly in `web/index.html`.
 
@@ -16,9 +16,9 @@ Supply-chain SBOM, CBOM, OpenVEX, cross-file call-graph reachability, per-packag
 | --- | --- |
 | Codebase size | `10,471` LOC pure Blood (`core/`, `cli/`, `wasm/`) + `1,402` LOC web/scripts/tests |
 | Release binary (`blood-sbom`) | `1,358,024 B` (`1.30 MiB`), `libc.so.6` only, `PIE=true`, `NX=true`, `ASLR=true`, `RWX=false`, `min_glibc=2.34` |
-| WebAssembly (`blood-sbom.wasm`) | `887,381 B` raw, **0 host imports**, reproducible SHA-256 `8d59c51227633af0258214b8621e1f691f3e3b1f51bca4191b2fe556b948fdbb` (trap-retirement safe) |
+| WebAssembly (`blood-sbom.wasm`) | `892,670 B` release (`896,485 B` local) raw, **0 host imports**, reproducible SHA-256 `86b411cbf28e06f786ecac66a3b3d1907edd23907dca262b29190a3b258a4421` (local, trap-retirement safe) |
 | Lint (`blood lint`) | **`0` errors, `0` warnings, `0` advice** |
-| Unit & seeded property tests | `39/39` pass (`blood test`, incl. PAX `tar-minefield`, Blood `0.0.28` AWS-LC/Argon2 CBOM, `DT_FLAGS_1`, & `LC_ENCRYPTION_INFO`) + `4/4` × 50 seeds (`blood test --seeds 50`) |
+| Unit & seeded property tests | `41/41` pass (`blood test`, incl. PAX `tar-minefield`, Blood `0.0.28` AWS-LC/Argon2 CBOM, `DT_FLAGS_1`, `LC_ENCRYPTION_INFO`, `BSBOM-BIN-008`, & `BSBOM-BIN-009`) + `4/4` × 50 seeds (`blood test --seeds 50`) |
 | Compile-time capability leak controls | `9/9` rejected with `service_wiring` |
 | MCP stdio test suite | `15/15` checks pass (all **9** read-only tools, **41** rules, `tags`, `exclude`, reachability, fix-caps, CDX/SPDX diff, errors) |
 | Node.js `wasm32` runtime tests | `6/6` pass (`0` imports, `.blood` AST, `.tar.gz`, self-scan, SARIF **41** rules) |
