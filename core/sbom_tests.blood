@@ -761,9 +761,9 @@ test "CycloneDX 1.6 ingest and cross-SBOM diff" {
     assert d.net_new_caps_count == 2u64
 }
 
-test "rules catalog contains 37 unique rules and matches SARIF" {
+test "rules catalog contains 39 unique rules and matches SARIF" {
     let docs = all_rule_docs()
-    assert docs.len() == 37u64
+    assert docs.len() == 39u64
     for i in 0..docs.len() {
         for j in (i + 1u64)..docs.len() {
             assert docs[i].id != docs[j].id
@@ -1019,7 +1019,7 @@ test "CycloneDX 1.6 CBOM includes native OpenSSL binary symbols" {
 
 test "rule tags, CWE taxonomy, and SARIF properties.tags" {
     let docs = all_rule_docs()
-    assert docs.len() == 37u64
+    assert docs.len() == 39u64
     for d in docs {
         assert d.tags.len() >= 2u64
     }
@@ -1258,4 +1258,29 @@ test "ELF DT_FLAGS_1 initfirst/interpose and Mach-O LC_ENCRYPTION_INFO emit BSBO
     }
     assert b004 == 2u64
     assert b005 == 1u64
+}
+
+
+test "v1.1.0 PE COFF symbols and TLS directory emit BSBOM-BIN-006 and 007" {
+    let b = std.bytes.Bytes.new()
+    for _ in 0u64..0x180u64 { b.push_byte(0u8) }
+    b.set(0u64, 0x4du8); b.set(1u64, 0x5au8)
+    b.put_u32_le(0x3cu64, 0x40u32)
+    b.set(0x40u64, 0x50u8); b.set(0x41u64, 0x45u8)
+    b.put_u16_le(0x44u64, 0x8664u16)
+    b.put_u16_le(0x46u64, 0u16)
+    b.put_u32_le(0x4cu64, 0x150u32)
+    b.put_u32_le(0x50u64, 2u32)
+    b.put_u16_le(0x54u64, 0xf0u16)
+    b.put_u16_le(0x58u64, 0x20bu16)
+    b.put_u32_le(0x110u64, 0x2000u32)
+    b.put_u32_le(0x114u64, 40u32)
+    let bi = inspect_binary(b.view_of(), "tls_coff.exe")
+    let saw_coff = false
+    let saw_tls = false
+    for w in bi.warnings {
+        if w.contains("PE COFF symbol table") { saw_coff = true }
+        if w.contains("PE defines TLS directory") { saw_tls = true }
+    }
+    assert saw_coff && saw_tls
 }

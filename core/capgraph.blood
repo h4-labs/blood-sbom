@@ -571,6 +571,26 @@ pub fn analyze_bundle(bundle: ScanBundle) -> ScanReport {
                     line: 1u64
                     evidence: bi.sha256.clone()
                 })
+            } else if w.contains("PE COFF symbol table") {
+                findings.push(Finding {
+                    rule_id: "BSBOM-BIN-006"
+                    severity: .Low
+                    message: w.clone()
+                    component: bi.path.clone()
+                    file: bi.path.clone()
+                    line: 1u64
+                    evidence: bi.sha256.clone()
+                })
+            } else if w.contains("PE defines TLS directory") {
+                findings.push(Finding {
+                    rule_id: "BSBOM-BIN-007"
+                    severity: .Medium
+                    message: w.clone()
+                    component: bi.path.clone()
+                    file: bi.path.clone()
+                    line: 1u64
+                    evidence: bi.sha256.clone()
+                })
             }
         }
         for rs in bi.risk_symbols {
