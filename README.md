@@ -20,8 +20,8 @@ Supply-chain SBOM, CBOM, OpenVEX, cross-file call-graph reachability, per-packag
 | Lint (`blood lint`) | **`0` errors, `0` warnings, `0` advice** |
 | Unit & seeded property tests | `39/39` pass (`blood test`, incl. PAX `tar-minefield`, Blood `0.0.28` AWS-LC/Argon2 CBOM, `DT_FLAGS_1`, & `LC_ENCRYPTION_INFO`) + `4/4` × 50 seeds (`blood test --seeds 50`) |
 | Compile-time capability leak controls | `9/9` rejected with `service_wiring` |
-| MCP stdio test suite | `15/15` checks pass (all **9** read-only tools, **39** rules, `tags`, `exclude`, reachability, fix-caps, CDX/SPDX diff, errors) |
-| Node.js `wasm32` runtime tests | `6/6` pass (`0` imports, `.blood` AST, `.tar.gz`, self-scan, SARIF **39** rules) |
+| MCP stdio test suite | `15/15` checks pass (all **9** read-only tools, **41** rules, `tags`, `exclude`, reachability, fix-caps, CDX/SPDX diff, errors) |
+| Node.js `wasm32` runtime tests | `6/6` pass (`0` imports, `.blood` AST, `.tar.gz`, self-scan, SARIF **41** rules) |
 | Real-world `.tar.zst` (Python 3.14 PEP 784) | `PASS` (pure-Blood `std.compress.zstd.decompress`, `caps: []`) |
 
 ## What it does
@@ -35,7 +35,7 @@ Supply-chain SBOM, CBOM, OpenVEX, cross-file call-graph reachability, per-packag
 - **Archive inspection (`BSBOM-ARCH-001`, pure Blood `caps: []`):** inspects **TAR** (with POSIX PAX `tar-minefield` hardening: duplicate keys, global `'g'` `path`/`size`/`linkpath` overrides, empty values, USTAR/PAX size disagreements, and masked traversal paths), **TAR.GZ/TGZ**, **TAR.ZST/TZST**, **ZIP** (`STORE` + `DEFLATE`), and **Unix `ar` (`.a`)** static libraries (with GNU `/` symbol indexes and nested binaries), enforcing `MAX_DECOMP_RATIO=25`, `MAX_ARCHIVE_UNCOMPRESSED=64 MiB`, `MAX_ARCHIVE_ENTRIES=2048`, and path-traversal/link rejection.
 - **Binary hardening & native symbol risk classification (`BSBOM-SYM-001`):** inspects ELF64 (`.dynsym`/`.symtab`, `DT_SONAME`, `DT_FLAGS_1` `DF_1_INITFIRST`/`DF_1_INTERPOSE` -> `BSBOM-BIN-004`, `x86-64-v2/v3/v4`, `GLIBC_*`), Mach-O 64 (`LC_SYMTAB`, `MH_PIE`, `LC_CODE_SIGNATURE`, `LC_ENCRYPTION_INFO(_64)` -> `BSBOM-BIN-005`), PE32/PE32+ (Export Directory, IAT/ILT DLL+function names, ASLR/DEP/RWX), and WASM32 (imports/exports/memory pages).
 - **Declarative OrgPolicy engine (`--policy`, `--today`):** JSON policy with `allowed_caps`, `denied_packages`, `require_pinned_sha`, `require_toolchain_min`, `deny_rwx`, `deny_non_pie`, `deny_unsigned`, `deny_unaudited_tls`, `deny_unaudited_crypto`, `deny_ffi`, `deny_wasm_imports`, `deny_native_risks`, and date-bounded `allow_exceptions` (fail-closed when `--today` is omitted).
-- **39 documented rules (`rules`, `explain <RULE_ID>`):** rationale and remediation emitted dynamically in SARIF 2.1.0, CLI, and MCP. Supports repeatable `--exclude <PREFIX>` (CLI + MCP `sbom_scan`).
+- **41 documented rules (`rules`, `explain <RULE_ID>`):** rationale and remediation emitted dynamically in SARIF 2.1.0, CLI, and MCP. Supports repeatable `--exclude <PREFIX>` (CLI + MCP `sbom_scan`).
 - **Read-only MCP server (`blood-sbom mcp`):** newline-delimited JSON-RPC 2.0 over stdio exposing **9** tools: `sbom_scan`, `sbom_inspect_binary`, `sbom_least_privilege`, `sbom_check_advisories`, `sbom_diff`, `sbom_explain_rule`, `sbom_reachability`, `sbom_fix_caps`, and `sbom_tags`.
 
 ## Observed corpus results (verified `2026-12-30`, `17,033` public Blood functions)
@@ -52,7 +52,7 @@ Full source + manifest/lockfile scans correlated against `hashgraph-online/blood
 ## GitHub Action
 
 ```yaml
-- uses: h4-labs/blood-sbom@v1.1.0
+- uses: h4-labs/blood-sbom@v1.2.0
   with:
     path: .
     format: sarif
@@ -65,7 +65,7 @@ Full source + manifest/lockfile scans correlated against `hashgraph-online/blood
     fail-on: high
 ```
 
-Downloads the matching `v1.1.0` release archive (`linux-x86_64`, `linux-arm64`), verifies SHA-256 against `SHA256SUMS.txt` fail-closed, writes a Markdown step summary, and gates CI on policy violations.
+Downloads the matching `v1.2.0` release archive (`linux-x86_64`, `linux-arm64`), verifies SHA-256 against `SHA256SUMS.txt` fail-closed, writes a Markdown step summary, and gates CI on policy violations.
 
 ## Quickstart
 
@@ -96,7 +96,7 @@ blood build main --release -o blood-sbom
 # Diff snapshots, CycloneDX 1.5–1.7, OR SPDX 3.0.1 JSON-LD
 ./blood-sbom diff base.spdx.json head.cdx.json --max-new-caps 0 --deny-ffi
 
-# Read-only stdio MCP server (9 tools) & rule docs (39 rules)
+# Read-only stdio MCP server (9 tools) & rule docs (41 rules)
 ./blood-sbom rules
 ./blood-sbom explain BSBOM-REACH-001
 ./blood-sbom mcp

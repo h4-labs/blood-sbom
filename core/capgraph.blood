@@ -591,6 +591,26 @@ pub fn analyze_bundle(bundle: ScanBundle) -> ScanReport {
                     line: 1u64
                     evidence: bi.sha256.clone()
                 })
+            } else if w.contains("without base relocations") {
+                findings.push(Finding {
+                    rule_id: "BSBOM-BIN-008"
+                    severity: .Medium
+                    message: w.clone()
+                    component: bi.path.clone()
+                    file: bi.path.clone()
+                    line: 1u64
+                    evidence: bi.sha256.clone()
+                })
+            } else if w.contains("ELF .gnu_debuglink references unsafe path") {
+                findings.push(Finding {
+                    rule_id: "BSBOM-BIN-009"
+                    severity: .Medium
+                    message: w.clone()
+                    component: bi.path.clone()
+                    file: bi.path.clone()
+                    line: 1u64
+                    evidence: bi.sha256.clone()
+                })
             }
         }
         for rs in bi.risk_symbols {
