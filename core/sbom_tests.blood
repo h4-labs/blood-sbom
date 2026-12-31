@@ -761,9 +761,9 @@ test "CycloneDX 1.6 ingest and cross-SBOM diff" {
     assert d.net_new_caps_count == 2u64
 }
 
-test "rules catalog contains 35 unique rules and matches SARIF" {
+test "rules catalog contains 37 unique rules and matches SARIF" {
     let docs = all_rule_docs()
-    assert docs.len() == 35u64
+    assert docs.len() == 37u64
     for i in 0..docs.len() {
         for j in (i + 1u64)..docs.len() {
             assert docs[i].id != docs[j].id
@@ -1019,7 +1019,7 @@ test "CycloneDX 1.6 CBOM includes native OpenSSL binary symbols" {
 
 test "rule tags, CWE taxonomy, and SARIF properties.tags" {
     let docs = all_rule_docs()
-    assert docs.len() == 35u64
+    assert docs.len() == 37u64
     for d in docs {
         assert d.tags.len() >= 2u64
     }
@@ -1205,4 +1205,57 @@ test "blood 0.0.28 quic OpenSSL remnant emits BSBOM-CRYPTO-004" {
     let rep_clean = analyze_bundle(clean)
     let clean_c004 = for f in rep_clean.findings { if f.rule_id == "BSBOM-CRYPTO-004" { break true } } else { false }
     assert !clean_c004
+}
+
+
+test "ELF DT_FLAGS_1 initfirst/interpose and Mach-O LC_ENCRYPTION_INFO emit BSBOM-BIN-004 and 005" {
+    // Minimal ELF64 LE with PT_DYNAMIC containing DT_FLAGS_1 = DF_1_INITFIRST | DF_1_INTERPOSE
+    let eb = std.bytes.Bytes.new()
+    for _ in 0u64..0x100u64 { eb.push_byte(0u8) }
+    eb.set(0u64, 0x7fu8); eb.set(1u64, 0x45u8); eb.set(2u64, 0x4cu8); eb.set(3u64, 0x46u8)
+    eb.set(4u64, 2u8) // ELFCLASS64
+    eb.set(5u64, 1u8) // ELFDATA2LSB
+    eb.put_u16_le(16u64, 3u16)  // ET_DYN
+    eb.put_u16_le(18u64, 62u16) // EM_X86_64
+    eb.put_u64_le(32u64, 64u64) // e_phoff
+    eb.put_u16_le(54u64, 56u16) // e_phentsize
+    eb.put_u16_le(56u64, 1u16)  // e_phnum
+    // PT_DYNAMIC at 64 (type=2, flags=4, offset=0x80, vaddr=0x80, filesz=0x20, memsz=0x20)
+    eb.put_u32_le(64u64, 2u32)
+    eb.put_u64_le(72u64, 0x80u64)
+    eb.put_u64_le(80u64, 0x80u64)
+    eb.put_u64_le(96u64, 0x20u64)
+    eb.put_u64_le(104u64, 0x20u64)
+    // DT_FLAGS_1 at 0x80, DT_NULL at 0x90
+    eb.put_u64_le(0x80u64, 0x6ffffffbu64)
+    eb.put_u64_le(0x88u64, 0x420u64) // DF_1_INITFIRST | DF_1_INTERPOSE
+    let ebi = inspect_binary(eb.view_of(), "libinterpose.so")
+
+    // Minimal Mach-O 64 LE with LC_ENCRYPTION_INFO_64 (cryptid=1)
+    let mb = std.bytes.Bytes.new()
+    for _ in 0u64..0x60u64 { mb.push_byte(0u8) }
+    mb.put_u32_le(0u64, 0xfeedfacfu32)
+    mb.put_u32_le(4u64, 0x0100000cu32)
+    mb.put_u32_le(12u64, 2u32)
+    mb.put_u32_le(16u64, 1u32)
+    mb.put_u32_le(20u64, 24u32)
+    mb.put_u32_le(0x20u64, 0x2cu32)
+    mb.put_u32_le(0x24u64, 24u32)
+    mb.put_u32_le(0x28u64, 0x4000u32)
+    mb.put_u32_le(0x2cu64, 0x8000u32)
+    mb.put_u32_le(0x30u64, 1u32)
+    let mbi = inspect_binary(mb.view_of(), "enc.macho")
+
+    let b = empty_bundle("bin_v1")
+    b.binaries.push(ebi)
+    b.binaries.push(mbi)
+    let rep = analyze_bundle(b)
+    let b004: u64 = 0u64
+    let b005: u64 = 0u64
+    for f in rep.findings {
+        if f.rule_id == "BSBOM-BIN-004" { b004 += 1u64 }
+        if f.rule_id == "BSBOM-BIN-005" { b005 += 1u64 }
+    }
+    assert b004 == 2u64
+    assert b005 == 1u64
 }

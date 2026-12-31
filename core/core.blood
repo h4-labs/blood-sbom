@@ -1,6 +1,6 @@
 // Unified pure-Blood public facade for blood-sbom (caps: [], deps: []).
 
-pub const VERSION: str = "0.9.1"
+pub const VERSION: str = "1.0.0"
 
 /// Renders a ScanReport in the requested format:
 /// "cdx" | "cyclonedx" | "spdx" | "vex" | "openvex" | "sarif" | "json" | "md" | "mermaid" | "dot"
