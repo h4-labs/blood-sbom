@@ -164,4 +164,74 @@ if (!cgSvg.includes("aria-label=\"capability-authority graph\"") || cgSvg.toLowe
   throw new Error("capgraph-svg failed inside WASM: " + cgSvg.slice(0, 200));
 }
 console.log("PASS [wasm-node 7]: HTML dossier + capgraph-svg zero-script SVG + strict CSP + XSS escape inside wasm32");
+
+function callDiff(baseBytes, headBytes, fmt) {
+  const fm = enc.encode(fmt);
+  const bLen = Math.max(1, baseBytes.length);
+  const hLen = Math.max(1, headBytes.length);
+  const fmLen = Math.max(1, fm.length);
+  const bP = w.blood_alloc(bLen, 16) >>> 0;
+  const hP = w.blood_alloc(hLen, 16) >>> 0;
+  const fmP = w.blood_alloc(fmLen, 16) >>> 0;
+  let outCap = 65536;
+  let outP = w.blood_alloc(outCap, 16) >>> 0;
+  let trapped = false;
+  try {
+    new Uint8Array(w.memory.buffer, bP, baseBytes.length).set(baseBytes);
+    new Uint8Array(w.memory.buffer, hP, headBytes.length).set(headBytes);
+    new Uint8Array(w.memory.buffer, fmP, fm.length).set(fm);
+    let n = w.bsbom_diff(bP, baseBytes.length, hP, headBytes.length, fmP, fm.length, outP, outCap);
+    if (n < 0) {
+      const needed = -n;
+      w.blood_free(outP, outCap);
+      outCap = needed + 64;
+      outP = w.blood_alloc(outCap, 16) >>> 0;
+      n = w.bsbom_diff(bP, baseBytes.length, hP, headBytes.length, fmP, fm.length, outP, outCap);
+    }
+    if (n < 0) throw new Error(`bsbom_diff failed with ${n}`);
+    return dec.decode(new Uint8Array(w.memory.buffer, outP, n));
+  } catch (err) {
+    trapped = true;
+    throw err;
+  } finally {
+    if (!trapped) {
+      w.blood_free(bP, bLen);
+      w.blood_free(hP, hLen);
+      w.blood_free(fmP, fmLen);
+      w.blood_free(outP, outCap);
+    }
+  }
+}
+
+// 8. Verify bsbom_diff JSON + zero-script Delta SVG + XSS escaping + invalid JSON handling inside 0-import WASM
+const baseCdx = JSON.stringify({
+  bomFormat: "CycloneDX",
+  specVersion: "1.6",
+  metadata: { component: { name: "app<1>", version: "1.0.0" } },
+  components: [
+    { type: "library", name: "http", version: "0.1.0", properties: [{ name: "blood:effective_caps", value: "Net" }] },
+  ],
+});
+const headCdx = JSON.stringify({
+  bomFormat: "CycloneDX",
+  specVersion: "1.6",
+  metadata: { component: { name: "app<2>", version: "1.1.0" } },
+  components: [
+    { type: "library", name: "http", version: "0.2.0", properties: [{ name: "blood:effective_caps", value: "Fs,Net" }, { name: "blood:allow_ffi", value: "true" }] },
+    { type: "library", name: "<script>alert(1)</script>", version: "0.1.0", properties: [{ name: "blood:effective_caps", value: "Net" }] },
+  ],
+});
+const diffObj = JSON.parse(callDiff(enc.encode(baseCdx), enc.encode(headCdx), "json"));
+if (diffObj.net_new_caps_count !== 2 || diffObj.widened_caps.length !== 1 || diffObj.new_ffi.length !== 1 || diffObj.added_deps.length !== 1) {
+  throw new Error("bsbom_diff JSON unexpected: " + JSON.stringify(diffObj));
+}
+const diffSvg = callDiff(enc.encode(baseCdx), enc.encode(headCdx), "svg");
+if (!diffSvg.startsWith("<svg ") || !diffSvg.includes('data-verdict="regressed"') || diffSvg.toLowerCase().includes("<script") || !diffSvg.includes("&lt;script&gt;alert(1)&lt;/script&gt;")) {
+  throw new Error("bsbom_diff SVG failed: " + diffSvg.slice(0, 240));
+}
+const diffErr = JSON.parse(callDiff(enc.encode("{bad"), enc.encode(headCdx), "svg"));
+if (!diffErr.error) {
+  throw new Error("expected JSON error for bad base SBOM");
+}
+console.log("PASS [wasm-node 8]: bsbom_diff JSON + zero-script Delta SVG + XSS escape + error handling inside wasm32");
 console.log("ALL WASM32 NODE RUNTIME TESTS PASSED");

@@ -579,3 +579,132 @@ pub fn emit_fix_caps(report: ScanReport, fmt: str) -> str {
     }
     std.text.from_utf8_lossy(out.view_of())
 }
+
+fn push_diff_kpi(mut out: std.bytes.Bytes, x: u64, y: u64, w: u64, label: str, value: u64, accent: str) {
+    out.push_str("<rect x=\"${x}\" y=\"${y}\" width=\"${w}\" height=\"42\" rx=\"6\" fill=\"#161b22\" stroke=\"#30363d\"/>")
+    out.push_str("<text x=\"${x + 10u64}\" y=\"${y + 15u64}\" fill=\"#8b949e\" font-size=\"9\" font-family=\"ui-monospace,monospace\">${html_escape(label)}</text>")
+    out.push_str("<text x=\"${x + 10u64}\" y=\"${y + 33u64}\" fill=\"${accent}\" font-size=\"15\" font-weight=\"700\" font-family=\"ui-monospace,monospace\">${value}</text>")
+}
+
+fn push_diff_bar(mut out: std.bytes.Bytes, y: u64, label: str, count: u64, max_c: u64, color: str) {
+    let bw: u64 = if max_c > 0u64 && count > 0u64 {
+        let sc = (count * 560u64) / max_c
+        if sc < 4u64 { 4u64 } else { sc }
+    } else {
+        0u64
+    }
+    out.push_str("<text x=\"20\" y=\"${y + 12u64}\" fill=\"#c9d1d9\" font-size=\"11\" font-family=\"ui-monospace,monospace\">${html_escape(label)}</text>")
+    out.push_str("<rect x=\"210\" y=\"${y}\" width=\"560\" height=\"14\" rx=\"3\" fill=\"#21262d\"/>")
+    if bw > 0u64 {
+        out.push_str("<rect x=\"210\" y=\"${y}\" width=\"${bw}\" height=\"14\" rx=\"3\" fill=\"${color}\"/>")
+    }
+    out.push_str("<text x=\"782\" y=\"${y + 12u64}\" fill=\"#e6edf3\" font-size=\"11\" font-family=\"ui-monospace,monospace\">${count}</text>")
+}
+
+fn diff_lane_height(items: [str], cap: u64) -> u64 {
+    if items.len() == 0u64 { return 0u64 }
+    let shown = if items.len() > cap { cap } else { items.len() }
+    let extra: u64 = if items.len() > cap { 16u64 } else { 0u64 }
+    30u64 + shown * 16u64 + extra + 12u64
+}
+
+fn push_diff_lane(mut out: std.bytes.Bytes, y: u64, title: str, items: [str], cap: u64, color: str, bg: str, border: str) -> u64 {
+    if items.len() == 0u64 { return y }
+    let h = diff_lane_height(items, cap) - 8u64
+    let shown = if items.len() > cap { cap } else { items.len() }
+    out.push_str("<rect x=\"20\" y=\"${y}\" width=\"840\" height=\"${h}\" rx=\"6\" fill=\"${bg}\" stroke=\"${border}\"/>")
+    out.push_str("<text x=\"32\" y=\"${y + 18u64}\" fill=\"${color}\" font-size=\"11\" font-weight=\"700\" font-family=\"ui-monospace,monospace\">${html_escape(title)} (${items.len()})</text>")
+    let ly = y + 34u64
+    for i in 0u64..shown {
+        let txt = cg_trunc(items[i], 96u64)
+        out.push_str("<text x=\"36\" y=\"${ly}\" fill=\"#e6edf3\" font-size=\"10.5\" font-family=\"ui-monospace,monospace\">${html_escape(txt)}</text>")
+        ly += 16u64
+    }
+    if items.len() > cap {
+        let more = items.len() - cap
+        out.push_str("<text x=\"36\" y=\"${ly}\" fill=\"#8b949e\" font-size=\"10\" font-family=\"ui-monospace,monospace\">... +${more} more</text>")
+    }
+    y + h + 10u64
+}
+
+/// Emits a standalone zero-script SVG capability & supply-chain delta diagram (`caps: []`).
+/// All untrusted names, versions, symbols, and findings are escaped via `html_escape`.
+pub fn emit_diff_svg(diff: SnapshotDiff) -> str {
+    let regressed = diff.net_new_caps_count > 0u64
+        || diff.widened_caps.len() > 0u64
+        || diff.new_ffi.len() > 0u64
+        || diff.new_unaudited.len() > 0u64
+        || diff.new_high_findings.len() > 0u64
+        || diff.new_binary_imports.len() > 0u64
+    let improved = !regressed && (diff.narrowed_caps.len() > 0u64 || diff.removed_deps.len() > 0u64)
+    let verdict = if regressed { "regressed" } else if improved { "improved" } else { "unchanged" }
+    let v_label = if regressed { "REGRESSED" } else if improved { "IMPROVED" } else { "UNCHANGED" }
+    let v_fg = if regressed { "#ff8e98" } else if improved { "#7ee787" } else { "#8b949e" }
+    let v_bg = if regressed { "#49161b" } else if improved { "#122618" } else { "#21262d" }
+    let v_bd = if regressed { "#8a232d" } else if improved { "#2f5b3a" } else { "#30363d" }
+
+    let lane_cap: u64 = 10u64
+    let lanes_h: u64 = 0u64
+    lanes_h += diff_lane_height(diff.widened_caps.view_of(), lane_cap)
+    lanes_h += diff_lane_height(diff.new_ffi.view_of(), lane_cap)
+    lanes_h += diff_lane_height(diff.new_unaudited.view_of(), lane_cap)
+    lanes_h += diff_lane_height(diff.new_high_findings.view_of(), lane_cap)
+    lanes_h += diff_lane_height(diff.new_binary_imports.view_of(), lane_cap)
+    lanes_h += diff_lane_height(diff.added_deps.view_of(), lane_cap)
+    lanes_h += diff_lane_height(diff.changed_versions.view_of(), lane_cap)
+    lanes_h += diff_lane_height(diff.narrowed_caps.view_of(), lane_cap)
+    lanes_h += diff_lane_height(diff.removed_deps.view_of(), lane_cap)
+    let empty_note_h: u64 = if lanes_h == 0u64 { 42u64 } else { 0u64 }
+    let svg_h: u64 = 248u64 + lanes_h + empty_note_h
+
+    let max_c: u64 = 1u64
+    let counts: [u64; 6] = [
+        diff.widened_caps.len(),
+        diff.new_ffi.len() + diff.new_unaudited.len(),
+        diff.new_high_findings.len(),
+        diff.new_binary_imports.len(),
+        diff.added_deps.len() + diff.changed_versions.len(),
+        diff.narrowed_caps.len() + diff.removed_deps.len(),
+    ]
+    for ci in 0u64..6u64 {
+        if counts[ci] > max_c { max_c = counts[ci] }
+    }
+
+    let out = std.bytes.Bytes.new()
+    out.push_str("<svg xmlns=\"http://www.w3.org/2000/svg\" role=\"img\" aria-label=\"sbom capability diff\" data-verdict=\"${verdict}\" viewBox=\"0 0 880 ${svg_h}\" width=\"880\" height=\"${svg_h}\" style=\"background:#0d1117;border:1px solid #30363d;border-radius:8px\">")
+    out.push_str("<text x=\"20\" y=\"28\" fill=\"#e6edf3\" font-family=\"ui-monospace,monospace\" font-size=\"13\" font-weight=\"700\">blood-sbom Delta: ${html_escape(cg_trunc(diff.base_name, 34u64))} -&gt; ${html_escape(cg_trunc(diff.head_name, 34u64))}</text>")
+    out.push_str("<rect x=\"748\" y=\"11\" width=\"112\" height=\"24\" rx=\"12\" fill=\"${v_bg}\" stroke=\"${v_bd}\"/>")
+    out.push_str("<text x=\"804\" y=\"27\" text-anchor=\"middle\" fill=\"${v_fg}\" font-family=\"ui-monospace,monospace\" font-size=\"10.5\" font-weight=\"700\">${v_label}</text>")
+
+    let kw: u64 = 132u64
+    let gap: u64 = 10u64
+    push_diff_kpi(mut out, 20u64, 48u64, kw, "NET +CAPS", diff.net_new_caps_count, if diff.net_new_caps_count > 0u64 { "#f85149" } else { "#7ee787" })
+    push_diff_kpi(mut out, 20u64 + (kw + gap), 48u64, kw, "WIDENED", diff.widened_caps.len(), if diff.widened_caps.len() > 0u64 { "#f85149" } else { "#8b949e" })
+    push_diff_kpi(mut out, 20u64 + (kw + gap) * 2u64, 48u64, kw, "NEW FFI", diff.new_ffi.len(), if diff.new_ffi.len() > 0u64 { "#f85149" } else { "#8b949e" })
+    push_diff_kpi(mut out, 20u64 + (kw + gap) * 3u64, 48u64, kw, "UNAUDITED", diff.new_unaudited.len(), if diff.new_unaudited.len() > 0u64 { "#d29922" } else { "#8b949e" })
+    push_diff_kpi(mut out, 20u64 + (kw + gap) * 4u64, 48u64, kw, "HIGH+ FIND", diff.new_high_findings.len(), if diff.new_high_findings.len() > 0u64 { "#ff7b72" } else { "#8b949e" })
+    push_diff_kpi(mut out, 20u64 + (kw + gap) * 5u64, 48u64, kw, "NARROWED", diff.narrowed_caps.len(), if diff.narrowed_caps.len() > 0u64 { "#3fb950" } else { "#8b949e" })
+
+    push_diff_bar(mut out, 108u64, "Widened caps", counts[0], max_c, "#f85149")
+    push_diff_bar(mut out, 128u64, "New FFI / unaudited", counts[1], max_c, "#d29922")
+    push_diff_bar(mut out, 148u64, "New High+ findings", counts[2], max_c, "#ff7b72")
+    push_diff_bar(mut out, 168u64, "New binary imports", counts[3], max_c, "#e3b341")
+    push_diff_bar(mut out, 188u64, "Added / version churn", counts[4], max_c, "#58a6ff")
+    push_diff_bar(mut out, 208u64, "Narrowed / removed", counts[5], max_c, "#3fb950")
+
+    let cy: u64 = 238u64
+    cy = push_diff_lane(mut out, cy, "Widened Capabilities", diff.widened_caps.view_of(), lane_cap, "#ff8e98", "#251215", "#6e2228")
+    cy = push_diff_lane(mut out, cy, "New FFI Exposure", diff.new_ffi.view_of(), lane_cap, "#ff8e98", "#251215", "#6e2228")
+    cy = push_diff_lane(mut out, cy, "New Unaudited Crypto / TLS", diff.new_unaudited.view_of(), lane_cap, "#e3b341", "#241b0c", "#6b4e16")
+    cy = push_diff_lane(mut out, cy, "New High / Critical Findings", diff.new_high_findings.view_of(), lane_cap, "#ffa687", "#261510", "#7d3622")
+    cy = push_diff_lane(mut out, cy, "New Binary Imports", diff.new_binary_imports.view_of(), lane_cap, "#e3b341", "#241b0c", "#6b4e16")
+    cy = push_diff_lane(mut out, cy, "Added Dependencies", diff.added_deps.view_of(), lane_cap, "#79c0ff", "#101b29", "#284b7a")
+    cy = push_diff_lane(mut out, cy, "Changed Versions", diff.changed_versions.view_of(), lane_cap, "#79c0ff", "#101b29", "#284b7a")
+    cy = push_diff_lane(mut out, cy, "Narrowed Capabilities", diff.narrowed_caps.view_of(), lane_cap, "#7ee787", "#112116", "#2f5b3a")
+    cy = push_diff_lane(mut out, cy, "Removed Dependencies", diff.removed_deps.view_of(), lane_cap, "#7ee787", "#112116", "#2f5b3a")
+    if lanes_h == 0u64 {
+        out.push_str("<text x=\"20\" y=\"${cy + 18u64}\" fill=\"#8b949e\" font-family=\"ui-monospace,monospace\" font-size=\"11\">No dependency, capability, FFI, binary import, or finding changes detected.</text>")
+    }
+    out.push_str("</svg>")
+    std.text.from_utf8_lossy(out.view_of())
+}

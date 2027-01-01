@@ -84,7 +84,7 @@ fn tools_list_json() -> str {
     let p_bin = "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Binary or archive file (.elf/.so/.dll/.exe/.wasm/.tar/.tar.gz/.tar.zst/.zip/.a)\"}},\"required\":[\"path\"]}"
     let p_lp = "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Blood workspace or package directory\"}},\"required\":[\"path\"]}"
     let p_adv = "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Target workspace or file\"},\"advisories\":{\"type\":\"string\",\"description\":\"Path to OSV v1.6 or blood-advisories.json\"}},\"required\":[\"path\",\"advisories\"]}"
-    let p_diff = "{\"type\":\"object\",\"properties\":{\"base\":{\"type\":\"string\",\"description\":\"Base snapshot, CycloneDX, or SPDX 3.0.1 JSON path\"},\"head\":{\"type\":\"string\",\"description\":\"Head snapshot, CycloneDX, or SPDX 3.0.1 JSON path\"},\"format\":{\"type\":\"string\",\"description\":\"json or md\"}},\"required\":[\"base\",\"head\"]}"
+    let p_diff = "{\"type\":\"object\",\"properties\":{\"base\":{\"type\":\"string\",\"description\":\"Base snapshot, CycloneDX, or SPDX 3.0.1 JSON path\"},\"head\":{\"type\":\"string\",\"description\":\"Head snapshot, CycloneDX, or SPDX 3.0.1 JSON path\"},\"format\":{\"type\":\"string\",\"description\":\"json, md, or svg\"}},\"required\":[\"base\",\"head\"]}"
     let p_rule = "{\"type\":\"object\",\"properties\":{\"rule_id\":{\"type\":\"string\",\"description\":\"BSBOM-* rule ID or 'all'\"}},\"required\":[\"rule_id\"]}"
     let p_reach = "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Blood workspace or package directory\"}},\"required\":[\"path\"]}"
     let p_fix = "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Blood workspace or package directory\"},\"format\":{\"type\":\"string\",\"description\":\"json or text\"}},\"required\":[\"path\"]}"
@@ -244,7 +244,13 @@ fn handle_tool_call(id_raw: str, params: std.json.Cursor) needs { std.sys.Fs, st
                 .Err(e) => { mcp_tool_text(id_raw, "bad head SBOM: ${e.message}", true); return }
             }
             let diff = diff_reports(base_rep, head_rep)
-            let out = if fmt == "md" || fmt == "markdown" { emit_diff_markdown(diff) } else { emit_diff_json(diff, false) }
+            let out = if fmt == "md" || fmt == "markdown" {
+                emit_diff_markdown(diff)
+            } else if fmt == "svg" {
+                emit_diff_svg(diff)
+            } else {
+                emit_diff_json(diff, false)
+            }
             mcp_tool_text(id_raw, out, false)
         }
         "sbom_explain_rule" => {

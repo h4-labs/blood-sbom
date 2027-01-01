@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self' blob:; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self';">
-<title>blood-sbom v1.8.0 — Offline Supply-Chain, CBOM, Reachability &amp; Binary Workbench</title>
+<title>blood-sbom v1.9.0 — Offline Supply-Chain, CBOM, Reachability &amp; Binary Workbench</title>
 <style>
   :root {
     --bg: #0b0f14; --panel: #121820; --panel2: #18202b; --border: #2a3441;
@@ -71,7 +71,7 @@
 <body>
 <header>
   <h1>blood-sbom</h1>
-  <span class="ver">v1.8.0 · Blood 0.0.30</span>
+  <span class="ver">v1.9.0 · Blood 0.0.30</span>
   <span class="badge" id="wasm-badge">loading wasm…</span>
   <span class="badge info">0 host imports · 100% offline</span>
   <span class="spacer"></span>
@@ -223,6 +223,12 @@
         <div class="drop" id="diff-base-drop"><strong>Base SBOM</strong><small id="diff-base-lbl">Drop or click (.json)</small><input type="file" id="diff-base-in" accept=".json" hidden></div>
         <div class="drop" id="diff-head-drop"><strong>Head SBOM</strong><small id="diff-head-lbl">Drop or click (.json)</small><input type="file" id="diff-head-in" accept=".json" hidden></div>
       </div>
+      <div class="controls" style="margin-bottom:10px">
+        <button id="diff-dl-svg" disabled>Download Diff SVG</button>
+        <button id="diff-dl-json" disabled>Download Diff JSON</button>
+        <span class="status" id="diff-status">Zero-script SVG rendered locally by bsbom_diff.</span>
+      </div>
+      <div id="diff-svg-wrap" class="hidden" style="overflow:auto;background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:12px;margin-bottom:12px"></div>
       <div id="diff-out"><div class="empty">Load both Base and Head JSON files to compute capability &amp; dependency drift locally.</div></div>
     </div>
   </section>
@@ -270,6 +276,10 @@
   let ruleTagsMap = {};
   let diffBase = null;
   let diffHead = null;
+  let diffBaseBytes = null;
+  let diffHeadBytes = null;
+  let lastDiffSvg = "";
+  let lastDiffJson = "";
   let gState = { tx: 0, ty: 0, scale: 1 };
 
   const $ = (id) => document.getElementById(id);
@@ -359,6 +369,46 @@
         wasm.blood_free(inPtr, Math.max(1, bytes.length));
         wasm.blood_free(fnPtr, Math.max(1, fnameBytes.length));
         wasm.blood_free(fmPtr, Math.max(1, fmtBytes.length));
+        wasm.blood_free(outPtr, outCap);
+      }
+    }
+  }
+
+  function wasmDiff(baseBytes, headBytes, fmt) {
+    const fmtBytes = enc.encode(fmt);
+    const bLen = Math.max(1, baseBytes.length);
+    const hLen = Math.max(1, headBytes.length);
+    const fLen = Math.max(1, fmtBytes.length);
+    const bPtr = wasm.blood_alloc(bLen, 16) >>> 0;
+    const hPtr = wasm.blood_alloc(hLen, 16) >>> 0;
+    const fPtr = wasm.blood_alloc(fLen, 16) >>> 0;
+    let outCap = Math.max(65536, (baseBytes.length + headBytes.length) * 2);
+    let outPtr = wasm.blood_alloc(outCap, 16) >>> 0;
+    let trapped = false;
+    try {
+      new Uint8Array(wasm.memory.buffer, bPtr, baseBytes.length).set(baseBytes);
+      new Uint8Array(wasm.memory.buffer, hPtr, headBytes.length).set(headBytes);
+      new Uint8Array(wasm.memory.buffer, fPtr, fmtBytes.length).set(fmtBytes);
+      let written = wasm.bsbom_diff(bPtr, baseBytes.length, hPtr, headBytes.length, fPtr, fmtBytes.length, outPtr, outCap);
+      if (written < 0) {
+        const needed = -written;
+        wasm.blood_free(outPtr, outCap);
+        outCap = needed + 64;
+        outPtr = wasm.blood_alloc(outCap, 16) >>> 0;
+        written = wasm.bsbom_diff(bPtr, baseBytes.length, hPtr, headBytes.length, fPtr, fmtBytes.length, outPtr, outCap);
+      }
+      if (written < 0) throw new Error("wasm diff output buffer exhausted");
+      return dec.decode(new Uint8Array(wasm.memory.buffer, outPtr, written));
+    } catch (err) {
+      trapped = true;
+      wasm = null;
+      initWasm();
+      throw err;
+    } finally {
+      if (!trapped && wasm) {
+        wasm.blood_free(bPtr, bLen);
+        wasm.blood_free(hPtr, hLen);
+        wasm.blood_free(fPtr, fLen);
         wasm.blood_free(outPtr, outCap);
       }
     }
@@ -777,7 +827,53 @@
 
   function renderDiff() {
     const out = $("diff-out"); clear(out);
+    const svgWrap = $("diff-svg-wrap"); clear(svgWrap);
+    svgWrap.classList.add("hidden");
+    $("diff-dl-svg").disabled = true;
+    $("diff-dl-json").disabled = true;
+    lastDiffSvg = "";
+    lastDiffJson = "";
     if (!diffBase || !diffHead) return;
+    if (wasm && typeof wasm.bsbom_diff === "function" && diffBaseBytes && diffHeadBytes) {
+      try {
+        const jsonRaw = wasmDiff(diffBaseBytes, diffHeadBytes, "json");
+        const parsedDiff = JSON.parse(jsonRaw);
+        if (!parsedDiff.error) {
+          lastDiffJson = JSON.stringify(parsedDiff, null, 2);
+          $("diff-dl-json").disabled = false;
+          const svgRaw = wasmDiff(diffBaseBytes, diffHeadBytes, "svg");
+          if (svgRaw.startsWith("<svg")) {
+            lastDiffSvg = svgRaw;
+            const doc = new DOMParser().parseFromString(svgRaw, "image/svg+xml");
+            if (doc && doc.documentElement && doc.documentElement.tagName.toLowerCase() === "svg" && !doc.querySelector("parsererror, script")) {
+              svgWrap.appendChild(document.importNode(doc.documentElement, true));
+              svgWrap.classList.remove("hidden");
+              $("diff-dl-svg").disabled = false;
+              $("diff-status").textContent = "Computed locally via bsbom_diff (0 host imports).";
+            }
+          }
+          const mkListW = (title, items) => {
+            const c = el("div", "card"); c.style.marginTop = "10px";
+            c.appendChild(el("h2", "", `${title} (${items.length})`));
+            if (!items.length) c.appendChild(el("div", "status", "none"));
+            else for (const it of items) c.appendChild(el("div", "mono", "+ " + it));
+            return c;
+          };
+          out.appendChild(mkListW("Widened Capabilities", parsedDiff.widened_caps || []));
+          out.appendChild(mkListW("New FFI Exposure", parsedDiff.new_ffi || []));
+          out.appendChild(mkListW("New Unaudited Crypto / TLS", parsedDiff.new_unaudited || []));
+          out.appendChild(mkListW("New High / Critical Findings", parsedDiff.new_high_findings || []));
+          out.appendChild(mkListW("New Binary Imports", parsedDiff.new_binary_imports || []));
+          out.appendChild(mkListW("Added Dependencies", parsedDiff.added_deps || []));
+          out.appendChild(mkListW("Changed Versions", parsedDiff.changed_versions || []));
+          out.appendChild(mkListW("Narrowed Capabilities", parsedDiff.narrowed_caps || []));
+          out.appendChild(mkListW("Removed Dependencies", parsedDiff.removed_deps || []));
+          return;
+        }
+      } catch (err) {
+        $("diff-status").textContent = "WASM diff fallback: " + String(err);
+      }
+    }
     const bm = Object.fromEntries((diffBase.nodes || []).map((n) => [n.name, n]));
     const hm = Object.fromEntries((diffHead.nodes || []).map((n) => [n.name, n]));
     const added = [], removed = [], widened = [], newFfi = [];
@@ -856,12 +952,36 @@
 
   wireDrop($("drop"), $("file-input"), handleFile);
   wireDrop($("diff-base-drop"), $("diff-base-in"), async (f) => {
-    try { diffBase = normalizeSbom(JSON.parse(await f.text())); $("diff-base-lbl").textContent = f.name; renderDiff(); }
-    catch { $("diff-base-lbl").textContent = "invalid SBOM JSON"; }
+    try {
+      const ab = await f.arrayBuffer();
+      diffBaseBytes = new Uint8Array(ab);
+      diffBase = normalizeSbom(JSON.parse(dec.decode(diffBaseBytes)));
+      $("diff-base-lbl").textContent = f.name;
+      renderDiff();
+    } catch { $("diff-base-lbl").textContent = "invalid SBOM JSON"; }
   });
   wireDrop($("diff-head-drop"), $("diff-head-in"), async (f) => {
-    try { diffHead = normalizeSbom(JSON.parse(await f.text())); $("diff-head-lbl").textContent = f.name; renderDiff(); }
-    catch { $("diff-head-lbl").textContent = "invalid SBOM JSON"; }
+    try {
+      const ab = await f.arrayBuffer();
+      diffHeadBytes = new Uint8Array(ab);
+      diffHead = normalizeSbom(JSON.parse(dec.decode(diffHeadBytes)));
+      $("diff-head-lbl").textContent = f.name;
+      renderDiff();
+    } catch { $("diff-head-lbl").textContent = "invalid SBOM JSON"; }
+  });
+  $("diff-dl-svg").addEventListener("click", () => {
+    if (!lastDiffSvg) return;
+    const url = URL.createObjectURL(new Blob([lastDiffSvg], { type: "image/svg+xml;charset=utf-8" }));
+    const a = document.createElement("a");
+    a.href = url; a.download = "blood-sbom-diff.svg"; a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
+  $("diff-dl-json").addEventListener("click", () => {
+    if (!lastDiffJson) return;
+    const url = URL.createObjectURL(new Blob([lastDiffJson], { type: "application/json;charset=utf-8" }));
+    const a = document.createElement("a");
+    a.href = url; a.download = "blood-sbom-diff.json"; a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   });
 
   $("tabs").querySelectorAll("button").forEach((btn) => {

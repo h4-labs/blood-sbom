@@ -1,6 +1,6 @@
 // Unified pure-Blood public facade for blood-sbom (caps: [], deps: []).
 
-pub const VERSION: str = "1.8.0"
+pub const VERSION: str = "1.9.0"
 
 /// Renders a ScanReport in the requested format:
 /// "cdx" | "cyclonedx" | "spdx" | "vex" | "openvex" | "sarif" | "json" | "md" | "mermaid" | "dot" | "html"
@@ -178,5 +178,28 @@ pub fn scan_single_bytes(bytes: [u8], filename: str, fmt: str) -> str {
     match render_report(report, fmt, false) {
         .Ok(s) => s
         .Err(e) => "{\"error\":\"${e.message}\"}"
+    }
+}
+
+/// Diffs two serialized SBOM payloads (blood-sbom snapshot, CycloneDX 1.5-1.7, or SPDX 3.0.1 JSON-LD)
+/// in memory and renders "json" | "md" | "svg". Designed for zero-import WebAssembly execution.
+pub fn diff_snapshot_bytes(base: [u8], head: [u8], fmt: str) -> Result<str, SbomError> {
+    let base_txt = std.text.from_utf8_lossy(base)
+    let head_txt = std.text.from_utf8_lossy(head)
+    let base_rep = match parse_any_sbom_json(base_txt) {
+        .Ok(r) => r
+        .Err(e) => return .Err(sbom_err(.Parse, "bad base SBOM: ${e.message}"))
+    }
+    let head_rep = match parse_any_sbom_json(head_txt) {
+        .Ok(r) => r
+        .Err(e) => return .Err(sbom_err(.Parse, "bad head SBOM: ${e.message}"))
+    }
+    let diff = diff_reports(base_rep, head_rep)
+    match fmt {
+        "json" => .Ok(emit_diff_json(diff, false))
+        "md" => .Ok(emit_diff_markdown(diff))
+        "markdown" => .Ok(emit_diff_markdown(diff))
+        "svg" => .Ok(emit_diff_svg(diff))
+        _ => .Err(sbom_err(.Format, "unsupported diff format '$fmt' (expected json|md|svg)"))
     }
 }
