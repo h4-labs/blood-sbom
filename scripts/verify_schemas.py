@@ -123,7 +123,7 @@ def validate_outputs(target: str, advisories: str | None = None):
     assert sarif["version"] == "2.1.0"
     run0 = sarif["runs"][0]
     rule_ids = {r["id"] for r in run0["tool"]["driver"]["rules"]}
-    assert len(rule_ids) == 43, f"expected 43 SARIF rules, got {len(rule_ids)}"
+    assert len(rule_ids) == 45, f"expected 45 SARIF rules, got {len(rule_ids)}"
     for rdef in run0["tool"]["driver"]["rules"]:
         assert len(rdef.get("properties", {}).get("tags", [])) >= 2, f"missing rule tags: {rdef}"
     for res in run0["results"]:
