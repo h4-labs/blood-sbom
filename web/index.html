@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self' blob:; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self';">
-<title>blood-sbom v1.6.0 — Offline Supply-Chain, CBOM, Reachability & Binary Workbench</title>
+<title>blood-sbom v1.8.0 — Offline Supply-Chain, CBOM, Reachability &amp; Binary Workbench</title>
 <style>
   :root {
     --bg: #0b0f14; --panel: #121820; --panel2: #18202b; --border: #2a3441;
@@ -71,7 +71,7 @@
 <body>
 <header>
   <h1>blood-sbom</h1>
-  <span class="ver">v1.6.0 · Blood 0.0.29</span>
+  <span class="ver">v1.8.0 · Blood 0.0.30</span>
   <span class="badge" id="wasm-badge">loading wasm…</span>
   <span class="badge info">0 host imports · 100% offline</span>
   <span class="spacer"></span>
@@ -122,6 +122,7 @@
         <button data-fmt="md">Markdown</button>
         <button data-fmt="mermaid">Mermaid</button>
         <button data-fmt="dot">Graphviz DOT</button>
+        <button data-fmt="capgraph-svg">CapGraph SVG</button>
         <button data-fmt="html">HTML Dossier</button>
       </div>
     </div>
@@ -130,11 +131,15 @@
   <section id="tab-graph" class="hidden">
     <div class="card">
       <div class="controls" style="margin-bottom:10px">
+        <button id="graph-mode-blood" class="pill active">Layout: Layered SVG (Blood)</button>
+        <button id="graph-mode-pan" class="pill">Layout: Interactive Pan/Zoom</button>
+        <button id="graph-dl-svg">Download SVG</button>
         <input type="text" id="graph-search" placeholder="Highlight node…">
         <button id="graph-reset">Reset view</button>
         <span class="status">Scroll to zoom · Drag background to pan · Click node for details</span>
       </div>
-      <div class="graph-wrap">
+      <div id="graph-blood-wrap" style="overflow:auto;background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:12px"></div>
+      <div class="graph-wrap hidden" id="graph-pan-wrap">
         <svg id="graph-svg" viewBox="0 0 900 480"></svg>
         <div class="card" id="node-detail" style="background:var(--bg)">
           <h2>Node Inspector</h2>
@@ -235,6 +240,7 @@
           <option value="md">Markdown</option>
           <option value="mermaid">Mermaid Graph</option>
           <option value="dot">Graphviz DOT</option>
+          <option value="capgraph-svg">Capability Graph SVG (zero-script)</option>
           <option value="html">HTML Dossier (zero-script SVG)</option>
         </select>
         <button class="primary" id="download-btn" disabled>Download</button>
@@ -582,7 +588,31 @@
     }
   }
 
+  let graphMode = "blood";
+  let lastCapSvg = "";
+  function renderBloodCapSvg() {
+    const wrap = $("graph-blood-wrap");
+    clear(wrap);
+    if (!wasm || !lastBytes) {
+      wrap.appendChild(el("div", "empty", "Load a Blood file/manifest with WASM ready to render the pure-Blood layered capability SVG."));
+      return;
+    }
+    try {
+      lastCapSvg = wasmScan(lastBytes, lastName, "capgraph-svg");
+      const doc = new DOMParser().parseFromString(lastCapSvg, "image/svg+xml");
+      const root = doc.documentElement;
+      if (doc.querySelector("parsererror") || !root || root.tagName.toLowerCase() !== "svg") {
+        wrap.appendChild(el("div", "empty", "Capability SVG render unavailable for this input."));
+        return;
+      }
+      wrap.appendChild(document.importNode(root, true));
+    } catch (e) {
+      wrap.appendChild(el("div", "empty", `SVG error: ${e.message}`));
+    }
+  }
+
   function renderGraph(r) {
+    renderBloodCapSvg();
     const svg = $("graph-svg");
     clear(svg);
     const nodes = r.nodes || [];
@@ -779,7 +809,7 @@
     $("fmt").value = fmt;
     if (!wasm || !lastBytes) return;
     lastText = wasmScan(lastBytes, lastName, fmt);
-    if (fmt !== "md" && fmt !== "mermaid" && fmt !== "dot" && fmt !== "html") {
+    if (fmt !== "md" && fmt !== "mermaid" && fmt !== "dot" && fmt !== "html" && fmt !== "capgraph-svg") {
       try { lastText = JSON.stringify(JSON.parse(lastText), null, 2); } catch {}
     }
     $("out").textContent = lastText;
@@ -862,14 +892,37 @@
     });
   });
 
+  $("graph-mode-blood").addEventListener("click", () => {
+    graphMode = "blood";
+    $("graph-mode-blood").classList.add("active");
+    $("graph-mode-pan").classList.remove("active");
+    $("graph-blood-wrap").classList.remove("hidden");
+    $("graph-pan-wrap").classList.add("hidden");
+    renderBloodCapSvg();
+  });
+  $("graph-mode-pan").addEventListener("click", () => {
+    graphMode = "pan";
+    $("graph-mode-pan").classList.add("active");
+    $("graph-mode-blood").classList.remove("active");
+    $("graph-pan-wrap").classList.remove("hidden");
+    $("graph-blood-wrap").classList.add("hidden");
+  });
+  $("graph-dl-svg").addEventListener("click", () => {
+    const svgTxt = lastCapSvg || (wasm && lastBytes ? wasmScan(lastBytes, lastName, "capgraph-svg") : "");
+    if (!svgTxt) return;
+    const url = URL.createObjectURL(new Blob([svgTxt], { type: "image/svg+xml;charset=utf-8" }));
+    const a = document.createElement("a");
+    a.href = url; a.download = (lastName || "blood-sbom") + ".capgraph.svg"; a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
   $("finding-search").addEventListener("input", () => renderFindings(currentReport || {}));
   $("graph-search").addEventListener("input", () => renderGraph(currentReport || {}));
   $("graph-reset").addEventListener("click", () => { gState = { tx: 0, ty: 0, scale: 1 }; renderGraph(currentReport || {}); });
   $("fmt").addEventListener("change", () => runRawFormat());
   $("download-btn").addEventListener("click", () => {
     const fmt = $("fmt").value;
-    const ext = fmt === "md" ? "md" : fmt === "mermaid" ? "mmd" : fmt === "dot" ? "dot" : fmt === "html" ? "html" : "json";
-    const mime = fmt === "html" ? "text/html;charset=utf-8" : "text/plain;charset=utf-8";
+    const ext = fmt === "md" ? "md" : fmt === "mermaid" ? "mmd" : fmt === "dot" ? "dot" : fmt === "html" ? "html" : fmt === "capgraph-svg" ? "svg" : "json";
+    const mime = fmt === "html" ? "text/html;charset=utf-8" : fmt === "capgraph-svg" ? "image/svg+xml;charset=utf-8" : "text/plain;charset=utf-8";
     const blob = new Blob([lastText], { type: mime });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
