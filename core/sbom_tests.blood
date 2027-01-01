@@ -1469,7 +1469,7 @@ test "v1.5.0 emit_html produces zero-script CSP SVG dossier with full XSS escapi
     assert doc.contains("&lt;img src=x onerror=alert(2)&gt;")
     assert doc.contains("tls.awslc: true")
     assert doc.contains("src/&lt;b&gt;a&lt;/b&gt;.blood:7")
-    assert doc.contains("blood-sbom 1.7.0 Supply-Chain")
+    assert doc.contains("blood-sbom 1.8.0 Supply-Chain")
 }
 
 
@@ -1651,4 +1651,48 @@ Package {
     let saw_008_sys = for f in rep.findings { if f.rule_id == "BSBOM-FFI-008" && f.message.contains("system") { break true } } else { false }
     let saw_008_dep = for f in rep.findings { if f.rule_id == "BSBOM-FFI-008" && f.message.contains("helper_sym") { break true } } else { false }
     assert saw_009 && saw_008_hook && saw_008_sys && saw_008_dep
+}
+
+test "v1.8.0 capgraph-svg renders 0-CAP leaves, FFI escalations, and escapes XSS" {
+    let root_src = """
+Package {
+    name: "app<x>"
+    version: "1.0.0"
+    deps: [
+        Dep { name: "pure_core", source: .Path { path: "core" }, caps: [] }
+        Dep { name: "native_bridge", source: .Path { path: "ffi" }, allow_ffi: true, caps: [.Net] }
+    ]
+    caps: [.Net, .Stdio]
+}
+"""
+    let pure_src = """
+Package {
+    name: "pure_core"
+    version: "1.0.0"
+    caps: []
+}
+"""
+    let ffi_src = """
+Package {
+    name: "native_bridge"
+    version: "1.0.0"
+    caps: [.Net]
+    ffi: Ffi { c_sources: ["bridge.c"] }
+}
+"""
+    let bun = empty_bundle("app<x>")
+    match parse_package_manifest(root_src, "package.blood") { .Some(pm) => bun.packages.push(pm), .None => { assert false } }
+    match parse_package_manifest(pure_src, "core/package.blood") { .Some(pm) => bun.packages.push(pm), .None => { assert false } }
+    match parse_package_manifest(ffi_src, "ffi/package.blood") { .Some(pm) => bun.packages.push(pm), .None => { assert false } }
+    let rep = analyze_bundle(bun)
+    let svg = match render_report(rep, "capgraph-svg", false) { .Ok(s) => s, .Err(_) => "" }
+    assert svg.contains("aria-label=\"capability-authority graph\"")
+    assert svg.contains("data-cap-tier=\"zero\"") && svg.contains("0-CAP")
+    assert svg.contains("data-cap-tier=\"danger\"") && svg.contains("FFI")
+    assert svg.contains("app&lt;x&gt;")
+    assert !svg.contains("<script")
+    let html = emit_html(rep)
+    assert html.contains("Capability-Authority &amp; FFI Escalation Graph (SVG)")
+    assert html.contains("aria-label=\"capability-authority graph\"")
+    assert !html.contains("<script")
 }

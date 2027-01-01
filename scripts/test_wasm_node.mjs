@@ -156,8 +156,12 @@ console.log("PASS [wasm-node 6]: SARIF 2.1.0 rules=49 inside wasm32");
 // 7. Verify zero-script SVG HTML dossier & XSS escaping inside 0-import WASM
 const xssSrc = `pub fn f() {\n  let _ = tls.awslc\n}\n`;
 const htmlDoc = callScan(enc.encode(xssSrc), "<img src=x onerror=1>.blood", "html");
-if (!htmlDoc.startsWith("<!DOCTYPE html>") || !htmlDoc.includes("default-src 'none'") || htmlDoc.toLowerCase().includes("<script") || !htmlDoc.includes("<svg") || !htmlDoc.includes("&lt;img src=x onerror=1&gt;.blood") || !htmlDoc.includes("tls.awslc: true")) {
+if (!htmlDoc.startsWith("<!DOCTYPE html>") || !htmlDoc.includes("default-src 'none'") || htmlDoc.toLowerCase().includes("<script") || !htmlDoc.includes("<svg") || !htmlDoc.includes("capability-authority graph") || !htmlDoc.includes("&lt;img src=x onerror=1&gt;.blood") || !htmlDoc.includes("tls.awslc: true")) {
   throw new Error("HTML dossier failed inside WASM: " + htmlDoc.slice(0, 300));
 }
-console.log("PASS [wasm-node 7]: HTML dossier zero-script SVG + strict CSP + XSS escape inside wasm32");
+const cgSvg = callScan(enc.encode(sampleLock), "package.lock", "capgraph-svg");
+if (!cgSvg.includes("aria-label=\"capability-authority graph\"") || cgSvg.toLowerCase().includes("<script")) {
+  throw new Error("capgraph-svg failed inside WASM: " + cgSvg.slice(0, 200));
+}
+console.log("PASS [wasm-node 7]: HTML dossier + capgraph-svg zero-script SVG + strict CSP + XSS escape inside wasm32");
 console.log("ALL WASM32 NODE RUNTIME TESTS PASSED");
