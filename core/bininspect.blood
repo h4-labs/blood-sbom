@@ -132,6 +132,20 @@ fn parse_gnu_isa_note(b: [u8], off: u64, sz: u64, le: bool) -> str {
     ""
 }
 
+fn is_safe_elf_interp(p: str) -> bool {
+    if p.len() == 0u64 { return true }
+    if !p.starts_with("/") || p.contains("..") || p.starts_with("/tmp") || p.starts_with("/var/tmp") || p.starts_with("/dev/shm") {
+        return false
+    }
+    p.starts_with("/lib/")
+        || p.starts_with("/lib64/")
+        || p.starts_with("/usr/lib/")
+        || p.starts_with("/usr/lib64/")
+        || p.starts_with("/system/bin/linker")
+        || p.starts_with("/libexec/ld-elf")
+        || p.starts_with("/nix/store/")
+}
+
 fn inspect_elf64(b: [u8], path: str, sha: str) -> BinInfo {
     let imports: Vec<str> = []
     let exports: Vec<str> = []
@@ -212,6 +226,9 @@ fn inspect_elf64(b: [u8], path: str, sha: str) -> BinInfo {
     }
     if !has_gnu_stack && e_phnum > 0u64 {
         warnings.push("ELF missing PT_GNU_STACK header (NX state indeterminate)")
+    }
+    if interp.len() > 0u64 && !is_safe_elf_interp(interp) {
+        warnings.push("ELF PT_INTERP references unsafe or non-standard dynamic loader: $interp")
     }
 
     if dyn_off > 0u64 && dyn_sz >= 16u64 && dyn_off < b.len() {
@@ -566,6 +583,25 @@ fn inspect_pe(b: [u8], path: str, sha: str) -> BinInfo {
             has_nx = (dll_chars & 0x0100u16) != 0u16
             if !has_aslr { warnings.push("PE binary missing DYNAMIC_BASE (ASLR disabled)") }
             if !has_nx { warnings.push("PE binary missing NX_COMPAT (DEP disabled)") }
+            let ep_rva = (rd_u32_le(b, opt_off + 16u64) ?? 0u32).to_u64()
+            if ep_rva > 0u64 {
+                for i in 0..nsec_lim {
+                    let s = sec_off + i * 40u64
+                    if s + 40u64 > b.len() { break }
+                    let v_sz = (rd_u32_le(b, s + 8u64) ?? 0u32).to_u64()
+                    let v_addr = (rd_u32_le(b, s + 12u64) ?? 0u32).to_u64()
+                    let raw_sz = (rd_u32_le(b, s + 16u64) ?? 0u32).to_u64()
+                    let span = if v_sz > raw_sz { v_sz } else { raw_sz }
+                    if ep_rva >= v_addr && ep_rva < v_addr + span {
+                        let chars = rd_u32_le(b, s + 36u64) ?? 0u32
+                        if (chars & 0x80000000u32) != 0u32 || (chars & 0x20000000u32) == 0u32 {
+                            let sname = rd_cstr(b, s, 8u64)
+                            warnings.push("PE AddressOfEntryPoint falls in writable or non-executable section '$sname'")
+                        }
+                        break
+                    }
+                }
+            }
         }
         let dd_off = if is_pe64 { opt_off + 112u64 } else if magic == 0x10bu16 { opt_off + 96u64 } else { 0u64 }
         if dd_off > 0u64 && dd_off + 40u64 <= sec_off {

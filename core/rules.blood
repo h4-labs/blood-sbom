@@ -184,6 +184,14 @@ pub fn all_rule_docs() -> Vec<RuleDoc> {
             tags: ["binary", "elf", "macho", "rpath", "attack.t1574.006", "cwe-427"],
             rationale: "Relative (`.`), parent-traversing (`$$ORIGIN/..`), or world-writable (`/tmp`, `/var/tmp`, `/dev/shm`) RPATH/RUNPATH/LC_RPATH entries allow library hijacking.",
             remediation: "Replace unsafe RPATH/LC_RPATH entries with absolute immutable install paths or strict `$$ORIGIN` subdirectories." },
+        RuleDoc { id: "BSBOM-BIN-012", title: "PE entry point in writable or non-executable section", severity: "high",
+            tags: ["binary", "pe", "hardening", "attack.t1027", "cwe-119"],
+            rationale: "A PE/PE32+ `AddressOfEntryPoint` pointing into a writable or non-executable section typically indicates packing, manual section patching, or stub loaders.",
+            remediation: "Inspect the entry-point section contents, verify build provenance, and ensure executables enter from read-only executable `.text` sections." },
+        RuleDoc { id: "BSBOM-BIN-013", title: "ELF unsafe or non-standard PT_INTERP loader", severity: "high",
+            tags: ["binary", "elf", "loader", "attack.t1574.006", "cwe-427"],
+            rationale: "An ELF `PT_INTERP` pointing outside standard system dynamic linker paths (or containing `..`, relative paths, `/tmp`, `/var/tmp`, `/dev/shm`) enables dynamic-loader hijacking.",
+            remediation: "Relink with a trusted system dynamic linker path (e.g., `/lib64/ld-linux-x86-64.so.2`) and reject untrusted loader paths." },
     ]
 }
 
