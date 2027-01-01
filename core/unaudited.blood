@@ -18,6 +18,7 @@ pub fn is_unaudited_crypto_pkg(name: str) -> bool {
         "kzg" => true
         "merkle" => true
         "secp256k1" => true
+        "s3.sigv4" => true
         _ => false
     }
 }
@@ -164,6 +165,33 @@ pub fn scan_blood_source(src: str, file_path: str) -> Vec<UnauditedHit> {
                 module_name: "std.hash.Blake3"
                 category: "unaudited_crypto$cat_suffix"
                 detail: "uses pre-alpha unaudited BLAKE3 in std.hash"
+            })
+        }
+        if contains_word(code, "rsa_sign") || contains_word(code, "rsa_verify") || contains_word(code, "rsa_public_key") {
+            hits.push(UnauditedHit {
+                file: file_path.clone()
+                line: ln
+                module_name: "crypto.Crypto.rsa"
+                category: "unaudited_crypto$cat_suffix"
+                detail: "uses Blood 0.0.29+ pre-alpha unaudited RSA operation"
+            })
+        }
+        if contains_word(code, "p256_sign") || contains_word(code, "p256_verify") || contains_word(code, "p256_public_key") {
+            hits.push(UnauditedHit {
+                file: file_path.clone()
+                line: ln
+                module_name: "crypto.Crypto.p256"
+                category: "unaudited_crypto$cat_suffix"
+                detail: "uses Blood 0.0.29+ pre-alpha unaudited ECDSA P-256 operation"
+            })
+        }
+        if contains_word(code, "p384_sign") || contains_word(code, "p384_verify") || contains_word(code, "p384_public_key") {
+            hits.push(UnauditedHit {
+                file: file_path.clone()
+                line: ln
+                module_name: "crypto.Crypto.p384"
+                category: "unaudited_crypto$cat_suffix"
+                detail: "uses Blood 0.0.29+ pre-alpha unaudited ECDSA P-384 operation"
             })
         }
         if contains_word(code, "tls.io") || contains_word(code, "http.tls") || contains_word(code, "TlsHandshake") {

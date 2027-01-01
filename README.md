@@ -1,27 +1,26 @@
 # blood-sbom
 
-Supply-chain SBOM, CBOM, OpenVEX, cross-file call-graph reachability, per-package AST least-privilege auditor, archive & binary hardening inspector, declarative policy engine, SARIF baseline gating, and read-only stdio MCP server for the [Blood](https://github.com/anomalyco/blood) ecosystem — written in pure Blood (`0.0.28`).
+Supply-chain SBOM, CBOM, OpenVEX, cross-file call-graph reachability, per-package AST least-privilege auditor, archive & binary hardening inspector, declarative policy engine, SARIF baseline gating, and read-only stdio MCP server for the [Blood](https://github.com/anomalyco/blood) ecosystem — written in pure Blood (`0.0.29`).
 
 - **Zero external Blood dependencies:** `core/` declares `deps: []`, `caps: []`, and `test_caps: []`.
 - **Compiler-enforced minimal CLI & MCP server:** `cli/` declares `caps: [.Fs, .Stdio, .Env]` (`.Env` solely for `std.os.args()`). Zero `.Net`, zero `.Process`, zero `allow_ffi`. Proven by 9 compile-time negative-control packages (`tests/run_leak_controls.sh`).
 - **Freestanding zero-import WebAssembly workbench:** `wasm/` compiles bit-for-bit reproducibly to `blood-sbom.wasm` (**0 host imports**, `990,938 B` local raw), powering the 8-tab offline workbench at [h4-labs.github.io/blood-sbom](https://h4-labs.github.io/blood-sbom/) (`web/index.html`, strict CSP, zero external requests, `HTML Dossier` export).
 - **Reusable GitHub Action & SHA-pinned CI:** drop-in `action.yml` supporting `--policy`, `--baseline`, and `--today` expiry enforcement, pinned to immutable 40-hex commit SHAs.
-- **Day-0 Blood `0.0.28` & `0.0.27` alignment:** detects Blood `0.0.28` statically linked `tls.awslc` / `crypto.awslc` backends and `anomaly_awslc_*` (AWS-LC `v5.19.0`) / `anomaly_argon2_*` (Argon2 `20190702`) native symbols in CycloneDX 1.6 CBOM (labeled honestly as `awslc_unaudited` / `native_awslc` / `native_argon2`), flags removed `0.0.27` `tls.openssl` / `crypto.openssl` references (`BSBOM-CRYPTO-003`), recognizes `tls.Unaudited` / `tls.Disabled`, flags root `Grant` entries missing `source:` (`BSBOM-GRANT-001`), extracts `Ffi.archives` paths + Unix `ar` (`.a`) symbol tables, and handles `wasm32` post-trap instance retirement cleanly in `web/index.html`.
+- **Day-0 Blood `0.0.29`, `0.0.28`, & `0.0.27` alignment:** parses Blood `0.0.29` `Ffi.links` (`Link { target, c_sources, libs, frameworks }`) and structured `Archive { target, sha256 }` entries (incl. canonical musl triples), flags `crypto.awslc` `Dep`/`Grant` entries missing `caps: [.Random]` (`BSBOM-CRYPTO-005`, #13352), flags workspace root `Grant` chains forwarding `allow_ffi: true` through unauthorized parents (`BSBOM-FFI-007`, #13542), classifies Blood `0.0.29` `crypto.Crypto` RSA / P-256 / P-384 ECDSA operations and `s3.sigv4` dependencies in CycloneDX 1.6 CBOM (`primitive: "signature"`, `blood:audited: "false"`), detects Blood `0.0.28` `tls.awslc` / `crypto.awslc` and `anomaly_awslc_*` / `anomaly_argon2_*` native symbols, flags removed `0.0.27` `tls.openssl` / `crypto.openssl` (`BSBOM-CRYPTO-003`), recognizes `tls.Unaudited` / `tls.Disabled`, and flags root `Grant` entries missing `source:` (`BSBOM-GRANT-001`).
 
-> **Note:** Blood `0.0.28` is pre-alpha and its `std.crypto` has not been independently audited. Integrity digests emitted by `blood-sbom` are for provenance and change detection, not cryptographic compliance certification.
+> **Note:** Blood `0.0.29` is pre-alpha and its `std.crypto` / `crypto.Crypto` (incl. RSA, P-256, P-384) have not been independently audited. Integrity digests emitted by `blood-sbom` are for provenance and change detection, not cryptographic compliance certification.
 
-## Measured footprint (Linux x86-64, Blood `0.0.28`)
+## Measured footprint (Linux x86-64, Blood `0.0.29`)
 
 | Metric | Value |
 | --- | --- |
-| Codebase size | `10,471` LOC pure Blood (`core/`, `cli/`, `wasm/`) + `1,402` LOC web/scripts/tests |
-| Release binary (`blood-sbom`) | `1,457,608 B` (`1.39 MiB`), `libc.so.6` only, `PIE=true`, `NX=true`, `ASLR=true`, `RWX=false`, `min_glibc=2.34` |
-| WebAssembly (`blood-sbom.wasm`) | `990,938 B` local raw, **0 host imports**, reproducible SHA-256 `25dc2f8f00146dafca00ae7646be815cf2f4fb77637ff66c76f6bcfd0271bf04` (local, trap-retirement safe) |
-| Lint (`blood lint`) | **`0` errors, `0` warnings, `0` advice** |
-| Unit & seeded property tests | `44/44` pass (`blood test`, incl. zero-script SVG HTML dossier XSS tests, PAX `tar-minefield`, Blood `0.0.28` AWS-LC/Argon2 CBOM, `DT_FLAGS_1`, `LC_ENCRYPTION_INFO`, `BSBOM-BIN-008..013`) + `4/4` × 20 seeds (`blood test --seeds 20`) |
+| Release binary (`blood-sbom`) | `1,342,552 B` (`1.28 MiB`), `libc.so.6` only, `PIE=true`, `NX=true`, `ASLR=true`, `RWX=false`, `min_glibc=2.34` |
+| WebAssembly (`blood-sbom.wasm`) | `1,026,964 B` local raw, **0 host imports**, reproducible SHA-256 `2edd4cb44472a5687edd17cb128a79a92ab4c968b4f3f5717f96bbbb772428a2` |
+| Lint (`blood lint`) | **`0` errors, `0` warnings** |
+| Unit & seeded property tests | `47/47` pass (`blood test`, incl. Blood `0.0.29` `Ffi.links` / musl `Archive`, `BSBOM-CRYPTO-005`, `BSBOM-FFI-007`, RSA/P-256/P-384 CBOM, `s3.sigv4`, zero-script SVG HTML dossier XSS tests) + `4/4` × 20 seeds (`blood test --seeds 20`) |
 | Compile-time capability leak controls | `9/9` rejected with `service_wiring` |
-| MCP stdio test suite | `16/16` checks pass (all **9** read-only tools, **45** rules, `html`, `tags`, `exclude`, reachability, fix-caps, CDX/SPDX diff, errors) |
-| Node.js `wasm32` runtime tests | `7/7` pass (`0` imports, `.blood` AST, `.tar.gz`, self-scan, SARIF **45** rules, HTML dossier XSS escape) |
+| MCP stdio test suite | `16/16` checks pass (all **9** read-only tools, **47** rules, `html`, `tags`, `exclude`, reachability, fix-caps, CDX/SPDX diff, errors) |
+| Node.js `wasm32` runtime tests | `7/7` pass (`0` imports, `.blood` AST, `.tar.gz`, self-scan, SARIF **47** rules, HTML dossier XSS escape) |
 | Real-world `.tar.zst` (Python 3.14 PEP 784) | `PASS` (pure-Blood `std.compress.zstd.decompress`, `caps: []`) |
 
 ## What it does
@@ -35,7 +34,7 @@ Supply-chain SBOM, CBOM, OpenVEX, cross-file call-graph reachability, per-packag
 - **Archive inspection (`BSBOM-ARCH-001`, pure Blood `caps: []`):** inspects **TAR** (with POSIX PAX `tar-minefield` hardening: duplicate keys, global `'g'` `path`/`size`/`linkpath` overrides, empty values, USTAR/PAX size disagreements, and masked traversal paths), **TAR.GZ/TGZ**, **TAR.ZST/TZST**, **ZIP** (`STORE` + `DEFLATE`), and **Unix `ar` (`.a`)** static libraries (with GNU `/` symbol indexes and nested binaries), enforcing `MAX_DECOMP_RATIO=25`, `MAX_ARCHIVE_UNCOMPRESSED=64 MiB`, `MAX_ARCHIVE_ENTRIES=2048`, and path-traversal/link rejection.
 - **Binary hardening & native symbol risk classification (`BSBOM-SYM-001`):** inspects ELF64 (`.dynsym`/`.symtab`, `DT_SONAME`, `DT_FLAGS_1` `DF_1_INITFIRST`/`DF_1_INTERPOSE` -> `BSBOM-BIN-004`, `x86-64-v2/v3/v4`, `GLIBC_*`), Mach-O 64 (`LC_SYMTAB`, `MH_PIE`, `LC_CODE_SIGNATURE`, `LC_ENCRYPTION_INFO(_64)` -> `BSBOM-BIN-005`), PE32/PE32+ (Export Directory, IAT/ILT DLL+function names, ASLR/DEP/RWX), and WASM32 (imports/exports/memory pages).
 - **Declarative OrgPolicy engine (`--policy`, `--today`):** JSON policy with `allowed_caps`, `denied_packages`, `require_pinned_sha`, `require_toolchain_min`, `deny_rwx`, `deny_non_pie`, `deny_unsigned`, `deny_unaudited_tls`, `deny_unaudited_crypto`, `deny_ffi`, `deny_wasm_imports`, `deny_native_risks`, and date-bounded `allow_exceptions` (fail-closed when `--today` is omitted).
-- **45 documented rules (`rules`, `explain <RULE_ID>`):** rationale and remediation emitted dynamically in SARIF 2.1.0, CLI, and MCP. Supports repeatable `--exclude <PREFIX>` (CLI + MCP `sbom_scan`).
+- **47 documented rules (`rules`, `explain <RULE_ID>`):** rationale and remediation emitted dynamically in SARIF 2.1.0, CLI, and MCP. Supports repeatable `--exclude <PREFIX>` (CLI + MCP `sbom_scan`).
 - **Read-only MCP server (`blood-sbom mcp`):** newline-delimited JSON-RPC 2.0 over stdio exposing **9** tools: `sbom_scan`, `sbom_inspect_binary`, `sbom_least_privilege`, `sbom_check_advisories`, `sbom_diff`, `sbom_explain_rule`, `sbom_reachability`, `sbom_fix_caps`, and `sbom_tags`.
 
 ## Observed corpus results (verified `2026-12-30`, `17,033` public Blood functions)
@@ -52,7 +51,7 @@ Full source + manifest/lockfile scans correlated against `hashgraph-online/blood
 ## GitHub Action
 
 ```yaml
-- uses: h4-labs/blood-sbom@v1.5.0
+- uses: h4-labs/blood-sbom@v1.6.0
   with:
     path: .
     format: sarif
@@ -65,7 +64,7 @@ Full source + manifest/lockfile scans correlated against `hashgraph-online/blood
     fail-on: high
 ```
 
-Downloads the matching `v1.5.0` release archive (`linux-x86_64`, `linux-arm64`), verifies SHA-256 against `SHA256SUMS.txt` fail-closed, writes a Markdown step summary, and gates CI on policy violations.
+Downloads the matching `v1.6.0` release archive (`linux-x86_64`, `linux-arm64`), verifies SHA-256 against `SHA256SUMS.txt` fail-closed, writes a Markdown step summary, and gates CI on policy violations.
 
 ## Quickstart
 
@@ -97,7 +96,7 @@ blood build main --release -o blood-sbom
 # Diff snapshots, CycloneDX 1.5–1.7, OR SPDX 3.0.1 JSON-LD
 ./blood-sbom diff base.spdx.json head.cdx.json --max-new-caps 0 --deny-ffi
 
-# Read-only stdio MCP server (9 tools) & rule docs (45 rules)
+# Read-only stdio MCP server (9 tools) & rule docs (47 rules)
 ./blood-sbom rules
 ./blood-sbom explain BSBOM-REACH-001
 ./blood-sbom mcp

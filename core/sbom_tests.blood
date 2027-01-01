@@ -184,6 +184,7 @@ test "capgraph detects transitive tls, cycles, advisories, and diff creep" {
         toolchain: "0.0.22", caps_declared: true, caps_mask: CAP_STDIO,
         test_caps_declared: true, test_caps_mask: CAP_STDIO,
         has_ffi: false, ffi_detail: "", ffi_archives: [], deps: [], test_deps: [], grants: [],
+        ffi_links: []
     })
     let adv_json = """
 [{"id":"GHSA-test-1","affected":"<= 0.0.23","fixed":"0.0.24","shape":"demo advisory"}]
@@ -205,6 +206,7 @@ test "capgraph detects transitive tls, cycles, advisories, and diff creep" {
         toolchain: "0.0.26", caps_declared: true, caps_mask: CAP_STDIO | CAP_NET,
         test_caps_declared: true, test_caps_mask: CAP_STDIO,
         has_ffi: false, ffi_detail: "", ffi_archives: [], deps: [], test_deps: [], grants: [],
+        ffi_links: []
     })
     head.locked_deps.push(LockedDep {
         name: "a", url: "https://github.com/anomalyco/blood.git", version: "0.1.0",
@@ -696,6 +698,7 @@ test "policy engine enforces org rules and active vs expired exceptions" {
         toolchain: "0.0.26", caps_declared: true, caps_mask: CAP_FS | CAP_NET,
         test_caps_declared: true, test_caps_mask: CAP_FS,
         has_ffi: false, ffi_detail: "", ffi_archives: [], deps: [], test_deps: [], grants: [],
+        ffi_links: []
     })
     b.locked_deps.push(LockedDep {
         name: "sketchy", url: "https://github.com/example/s.git", version: "0.1.0",
@@ -720,6 +723,7 @@ test "lock_verify detects BSBOM-DRIFT-001 through 004" {
         test_caps_declared: true, test_caps_mask: CAP_FS,
         has_ffi: false, ffi_detail: "",
         ffi_archives: [],
+        ffi_links: []
         deps: [
             DepSpec { name: "ext_a", source_kind: .Git, url: "https://example.com/a.git", ref_name: "", rev: "427981f4d5a53da52eaa1f70b75170bd23c2de46", path: "", caps_declared: true, caps_mask: CAP_FS, allow_ffi: false, allow_callbacks: [], test_only: false },
             DepSpec { name: "missing_dep", source_kind: .Official, url: "", ref_name: "", rev: "", path: "", caps_declared: false, caps_mask: 0u16, allow_ffi: false, allow_callbacks: [], test_only: false },
@@ -763,7 +767,7 @@ test "CycloneDX 1.6 ingest and cross-SBOM diff" {
 
 test "rules catalog contains 45 unique rules and matches SARIF" {
     let docs = all_rule_docs()
-    assert docs.len() == 45u64
+    assert docs.len() == 47u64
     for i in 0..docs.len() {
         for j in (i + 1u64)..docs.len() {
             assert docs[i].id != docs[j].id
@@ -813,6 +817,7 @@ test "capgraph mitigates BSBOM-TLS-002 with tls.Disabled and flags BSBOM-CAP-002
         toolchain: "0.0.27", caps_declared: true, caps_mask: CAP_STDIO | CAP_NET,
         test_caps_declared: true, test_caps_mask: CAP_STDIO,
         has_ffi: false, ffi_detail: "", ffi_archives: [], deps: [], test_deps: [], grants: [],
+        ffi_links: []
     })
     b.locked_deps.push(LockedDep {
         name: "tls.io", url: "https://github.com/anomalyco/blood.git", version: "0.1.0",
@@ -1019,7 +1024,7 @@ test "CycloneDX 1.6 CBOM includes native OpenSSL binary symbols" {
 
 test "rule tags, CWE taxonomy, and SARIF properties.tags" {
     let docs = all_rule_docs()
-    assert docs.len() == 45u64
+    assert docs.len() == 47u64
     for d in docs {
         assert d.tags.len() >= 2u64
     }
@@ -1176,6 +1181,7 @@ test "blood 0.0.28 quic OpenSSL remnant emits BSBOM-CRYPTO-004" {
         has_ffi: false
         ffi_detail: ""
         ffi_archives: []
+        ffi_links: []
         deps: [DepSpec { name: "quic", source_kind: .Official, url: "", ref_name: "", rev: "", path: "", caps_declared: false, caps_mask: 0u16, allow_ffi: false, allow_callbacks: [], test_only: false }]
         test_deps: []
         grants: []
@@ -1198,6 +1204,7 @@ test "blood 0.0.28 quic OpenSSL remnant emits BSBOM-CRYPTO-004" {
         has_ffi: false
         ffi_detail: ""
         ffi_archives: []
+        ffi_links: []
         deps: [DepSpec { name: "crypto", source_kind: .Official, url: "", ref_name: "", rev: "", path: "", caps_declared: false, caps_mask: 0u16, allow_ffi: false, allow_callbacks: [], test_only: false }]
         test_deps: []
         grants: []
@@ -1436,6 +1443,7 @@ test "v1.5.0 emit_html produces zero-script CSP SVG dossier with full XSS escapi
         toolchain: "0.0.28", caps_declared: true, caps_mask: CAP_FS | CAP_NET,
         test_caps_declared: false, test_caps_mask: 0u16,
         has_ffi: false, ffi_detail: "", ffi_archives: [], deps: [], test_deps: [], grants: [],
+        ffi_links: []
     })
     bun.unaudited_hits.push(UnauditedHit {
         file: "src/<b>a</b>.blood", line: 7u64, module_name: "std.crypto",
@@ -1461,5 +1469,130 @@ test "v1.5.0 emit_html produces zero-script CSP SVG dossier with full XSS escapi
     assert doc.contains("&lt;img src=x onerror=alert(2)&gt;")
     assert doc.contains("tls.awslc: true")
     assert doc.contains("src/&lt;b&gt;a&lt;/b&gt;.blood:7")
-    assert doc.contains("blood-sbom 1.5.0 Supply-Chain")
+    assert doc.contains("blood-sbom 1.6.0 Supply-Chain")
+}
+
+
+test "Blood 0.0.29 Ffi.links and musl Archive triples parse cleanly without noise" {
+    let mf = """
+Package {
+    name: "native_pkg"
+    version: "0.2.0"
+    caps: [.Random]
+    ffi: Ffi {
+        symbols: ["blood_crypto_rsa_sign"]
+        archives: [
+            Archive {
+                target: "x86_64-unknown-linux-musl"
+                url: "https://example.invalid/lib.tar.gz"
+                sha256: "eca8d3abe9fdde789e2a13c6585b7289cbd0a63378c9756216a3efc41cf80597"
+            }
+        ]
+        links: [
+            Link {
+                target: "linux-x64"
+                c_sources: ["crypto_shim.c"]
+                libs: ["anomaly_awslc_crypto", "z"]
+            }
+        ]
+        windows: Link {
+            libs: ["bcrypt"]
+        }
+    }
+}
+"""
+    let parsed = parse_package_manifest(mf, "native_pkg/package.blood")
+    match parsed {
+        .Some(pm) => {
+            assert pm.has_ffi && pm.ffi_detail == "native_c_link"
+            assert pm.ffi_archives.len() == 1u64
+            assert pm.ffi_archives[0] == "x86_64-unknown-linux-musl:eca8d3abe9fd"
+            assert pm.ffi_links.len() == 4u64
+            assert pm.ffi_links[0] == "linux-x64:c=crypto_shim.c"
+            assert pm.ffi_links[1] == "linux-x64:lib=anomaly_awslc_crypto"
+            assert pm.ffi_links[3] == "windows:lib=bcrypt"
+        }
+        .None => assert false
+    }
+}
+
+test "Blood 0.0.29 enforces crypto.awslc .Random (BSBOM-CRYPTO-005) and Grant allow_ffi parent (BSBOM-FFI-007)" {
+    let bun = empty_bundle("ws029")
+    bun.workspace = .Some(WorkspaceManifest {
+        members: ["app", "mid"]
+        toolchain: "0.0.29"
+        grants: [
+            GrantRule {
+                via: ["app", "mid", "crypto.awslc"]
+                target: "crypto.awslc"
+                source_declared: true
+                caps_declared: true
+                caps_mask: 0u16
+                allow_ffi: true
+                allow_callbacks: []
+            }
+        ]
+        path: "workspace.blood"
+    })
+    bun.packages.push(PackageManifest {
+        name: "app"
+        version: "0.1.0"
+        entry: "main"
+        manifest_path: "app/package.blood"
+        toolchain: "0.0.29"
+        caps_declared: true
+        caps_mask: CAP_STDIO
+        test_caps_declared: true
+        test_caps_mask: 0u16
+        has_ffi: false
+        ffi_detail: ""
+        ffi_archives: []
+        ffi_links: []
+        deps: [DepSpec { name: "mid", source_kind: .Path, url: "", ref_name: "", rev: "", path: "../mid", caps_declared: true, caps_mask: 0u16, allow_ffi: false, allow_callbacks: [], test_only: false }]
+        test_deps: []
+        grants: []
+    })
+    bun.packages.push(PackageManifest {
+        name: "mid"
+        version: "0.1.0"
+        entry: ""
+        manifest_path: "mid/package.blood"
+        toolchain: "0.0.29"
+        caps_declared: true
+        caps_mask: 0u16
+        test_caps_declared: true
+        test_caps_mask: 0u16
+        has_ffi: false
+        ffi_detail: ""
+        ffi_archives: []
+        ffi_links: []
+        deps: [DepSpec { name: "crypto.awslc", source_kind: .Official, url: "", ref_name: "", rev: "", path: "", caps_declared: true, caps_mask: 0u16, allow_ffi: true, allow_callbacks: [], test_only: false }]
+        test_deps: []
+        grants: []
+    })
+    let rep = analyze_bundle(bun)
+    let has_c005 = for f in rep.findings { if f.rule_id == "BSBOM-CRYPTO-005" { break true } } else { false }
+    let has_f007 = for f in rep.findings { if f.rule_id == "BSBOM-FFI-007" { break true } } else { false }
+    assert has_c005 && has_f007
+}
+
+test "Blood 0.0.29 detects RSA, P-256, P-384 CBOM assets and s3.sigv4 crypto dependency" {
+    assert is_unaudited_crypto_pkg("s3.sigv4")
+    let src = """
+fn sign_all(sk: [u8], msg: [u8]) {
+    let _ = crypto.Crypto.rsa_sign(sk, .Pss, .Sha256, msg)
+    let _ = crypto.Crypto.p256_verify(pk, msg, sig)
+    let _ = crypto.Crypto.p384_public_key(sk)
+}
+"""
+    let hits = scan_blood_source(src, "app/sign.blood")
+    let bun = empty_bundle("sig_app")
+    bun.unaudited_hits = hits
+    let rep = analyze_bundle(bun)
+    let cdx = emit_cyclonedx(rep, false)
+    assert cdx.contains("RSA (crypto.Crypto pre-alpha)")
+    assert cdx.contains("ECDSA-P256 (crypto.Crypto pre-alpha)")
+    assert cdx.contains("ECDSA-P384 (crypto.Crypto pre-alpha)")
+    assert cdx.contains("\"primitive\":\"signature\"")
+    assert cdx.contains("\"value\":\"false\"")
 }

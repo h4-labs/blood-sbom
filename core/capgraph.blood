@@ -93,11 +93,14 @@ pub fn analyze_bundle(bundle: ScanBundle) -> ScanReport {
                         evidence: pkg.ffi_detail.clone()
                     })
                 } else {
-                    let ev = if pkg.ffi_archives.len() > 0u64 {
-                        "${pkg.ffi_detail} archives=${std.text.join(pkg.ffi_archives, ",")}"
-                    } else {
-                        pkg.ffi_detail.clone()
+                    let ev_parts: Vec<str> = [pkg.ffi_detail.clone()]
+                    if pkg.ffi_archives.len() > 0u64 {
+                        ev_parts.push("archives=${std.text.join(pkg.ffi_archives, ",")}")
                     }
+                    if pkg.ffi_links.len() > 0u64 {
+                        ev_parts.push("links=${std.text.join(pkg.ffi_links, ",")}")
+                    }
+                    let ev = std.text.join(ev_parts, " ")
                     findings.push(Finding {
                         rule_id: "BSBOM-FFI-001"
                         severity: .High
@@ -132,6 +135,17 @@ pub fn analyze_bundle(bundle: ScanBundle) -> ScanReport {
                     file: pkg.manifest_path.clone()
                     line: 1u64
                     evidence: "allow_ffi: true"
+                })
+            }
+            if d.name == "crypto.awslc" && (d.caps_mask & CAP_RANDOM) == 0u16 {
+                findings.push(Finding {
+                    rule_id: "BSBOM-CRYPTO-005"
+                    severity: .Medium
+                    message: "Dependency 'crypto.awslc' in '${pkg.name}' omits caps: [.Random] (required by Blood 0.0.29+ #13352)"
+                    component: d.name.clone()
+                    file: pkg.manifest_path.clone()
+                    line: 1u64
+                    evidence: "caps: [${cap_summary(d.caps_mask)}]"
                 })
             }
             if d.allow_callbacks.len() > 0u64 {
@@ -242,6 +256,40 @@ pub fn analyze_bundle(bundle: ScanBundle) -> ScanReport {
                 line: 1u64
                 evidence: chain.clone()
             })
+        }
+        if g.target == "crypto.awslc" && (g.caps_mask & CAP_RANDOM) == 0u16 {
+            findings.push(Finding {
+                rule_id: "BSBOM-CRYPTO-005"
+                severity: .Medium
+                message: "Grant ($chain) for 'crypto.awslc' omits caps: [.Random] (required by Blood 0.0.29+ #13352)"
+                component: g.target.clone()
+                file: "workspace.blood"
+                line: 1u64
+                evidence: chain.clone()
+            })
+        }
+        if gi < ws_grant_count && g.allow_ffi && g.via.len() >= 3u64 {
+            for hi in 0..(g.via.len() - 2u64) {
+                let parent_nm = g.via[hi]
+                let child_nm = g.via[hi + 1u64]
+                for pp in bundle.packages {
+                    if pp.name == parent_nm {
+                        for dd in pp.deps {
+                            if dd.name == child_nm && !dd.allow_ffi {
+                                findings.push(Finding {
+                                    rule_id: "BSBOM-FFI-007"
+                                    severity: .High
+                                    message: "Root Grant ($chain) forwards allow_ffi: true through '$parent_nm' -> '$child_nm' without allow_ffi: true on '$parent_nm' (rejected by Blood 0.0.29+ #13542)"
+                                    component: parent_nm.clone()
+                                    file: pp.manifest_path.clone()
+                                    line: 1u64
+                                    evidence: chain.clone()
+                                })
+                            }
+                        }
+                    }
+                }
+            }
         }
         match idx_map.get_cloned_str(g.target.clone()) {
             .Some(pos) => {
