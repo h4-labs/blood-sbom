@@ -495,6 +495,98 @@ fn parse_grants_array(toks: [Tok], start: u64) -> (Vec<GrantRule>, u64) {
     (out, end)
 }
 
+fn parse_link_record(toks: [Tok], brace_pos: u64, default_target: str) -> (Vec<str>, Vec<str>, u64) {
+    let entries: Vec<str> = []
+    let archives: Vec<str> = []
+    let end = skip_balanced(toks, brace_pos, .LBrace, .RBrace)
+    let target = default_target.clone()
+    let libs: Vec<str> = []
+    let c_srcs: Vec<str> = []
+    let fws: Vec<str> = []
+    let i: u64 = brace_pos + 1u64
+    while (i < end && i < toks.len()) {
+        if toks[i].kind == .RBrace { break }
+        if toks[i].kind == .Ident && i + 1u64 < end && toks[i + 1u64].kind == .Colon {
+            let f = toks[i].text.clone()
+            let vp = i + 2u64
+            if f == "target" && vp < end && (toks[vp].kind == .Str || toks[vp].kind == .Atom || toks[vp].kind == .Ident) {
+                target = toks[vp].text.clone()
+                i = vp + 1u64
+                continue
+            }
+            if f == "archives" && vp < end && toks[vp].kind == .LBracket {
+                let (xs, nxt) = parse_archive_array(toks, vp)
+                for x in xs { archives.push(x.clone()) }
+                i = nxt
+                continue
+            }
+            if f == "libs" && vp < end && toks[vp].kind == .LBracket {
+                let (xs, nxt) = parse_str_array(toks, vp)
+                for x in xs { libs.push(x.clone()) }
+                i = nxt
+                continue
+            }
+            if f == "c_sources" && vp < end && toks[vp].kind == .LBracket {
+                let (xs, nxt) = parse_str_array(toks, vp)
+                for x in xs { c_srcs.push(x.clone()) }
+                i = nxt
+                continue
+            }
+            if f == "frameworks" && vp < end && toks[vp].kind == .LBracket {
+                let (xs, nxt) = parse_str_array(toks, vp)
+                for x in xs { fws.push(x.clone()) }
+                i = nxt
+                continue
+            }
+            if vp < end && toks[vp].kind == .LBracket { i = skip_balanced(toks, vp, .LBracket, .RBracket); continue }
+            if vp < end && toks[vp].kind == .LBrace { i = skip_balanced(toks, vp, .LBrace, .RBrace); continue }
+            i = vp + 1u64
+            continue
+        }
+        i += 1u64
+    }
+    let ttag = if target.len() > 0u64 { target } else { "all" }
+    for cs in c_srcs { if entries.len() < 64u64 { entries.push("$ttag:c=$cs") } }
+    for lb in libs { if entries.len() < 64u64 { entries.push("$ttag:lib=$lb") } }
+    for fw in fws { if entries.len() < 64u64 { entries.push("$ttag:fw=$fw") } }
+    (entries, archives, end)
+}
+
+fn parse_archive_array(toks: [Tok], start: u64) -> (Vec<str>, u64) {
+    let out: Vec<str> = []
+    if start >= toks.len() || toks[start].kind != .LBracket { return (out, start) }
+    let end = skip_balanced(toks, start, .LBracket, .RBracket)
+    let i: u64 = start + 1u64
+    while (i < end && i < toks.len()) {
+        if toks[i].kind == .Ident && toks[i].text == "Archive" && i + 1u64 < end && toks[i + 1u64].kind == .LBrace {
+            let aend = skip_balanced(toks, i + 1u64, .LBrace, .RBrace)
+            let target = ""
+            let sha = ""
+            let j: u64 = i + 2u64
+            while (j + 2u64 < aend) {
+                if toks[j].kind == .Ident && toks[j + 1u64].kind == .Colon && toks[j + 2u64].kind == .Str {
+                    if toks[j].text == "target" { target = toks[j + 2u64].text.clone() }
+                    else if toks[j].text == "sha256" { sha = toks[j + 2u64].text.clone() }
+                    j += 3u64
+                    continue
+                }
+                j += 1u64
+            }
+            if target.len() > 0u64 {
+                let label = if sha.len() >= 12u64 { "$target:${sha[0..12]}" } else { target }
+                if out.len() < 128u64 { out.push(label) }
+            }
+            i = aend
+            continue
+        }
+        if toks[i].kind == .Str && out.len() < 128u64 {
+            out.push(toks[i].text.clone())
+        }
+        i += 1u64
+    }
+    (out, end)
+}
+
 /// Parses a `package.blood` manifest string into `PackageManifest`.
 pub fn parse_package_manifest(src: str, manifest_path: str) -> Option<PackageManifest> {
     let toks = tokenize(src)
@@ -521,6 +613,7 @@ pub fn parse_package_manifest(src: str, manifest_path: str) -> Option<PackageMan
     let has_ffi = false
     let ffi_detail = ""
     let ffi_archives: Vec<str> = []
+    let ffi_links: Vec<str> = []
     let deps: Vec<DepSpec> = []
     let test_deps: Vec<DepSpec> = []
     let grants: Vec<GrantRule> = []
@@ -581,7 +674,7 @@ pub fn parse_package_manifest(src: str, manifest_path: str) -> Option<PackageMan
                                 has_c = true
                             }
                             if toks[fj].kind == .Ident && toks[fj].text == "archives" && fj + 2u64 < ffi_end && toks[fj + 1u64].kind == .Colon && toks[fj + 2u64].kind == .LBracket {
-                                let (ars, next_fj) = parse_str_array(toks, fj + 2u64)
+                                let (ars, next_fj) = parse_archive_array(toks, fj + 2u64)
                                 for a in ars {
                                     if a.len() > 0u64 && ffi_archives.len() < 128u64 {
                                         ffi_archives.push(a.clone())
@@ -589,6 +682,46 @@ pub fn parse_package_manifest(src: str, manifest_path: str) -> Option<PackageMan
                                 }
                                 fj = next_fj
                                 continue
+                            }
+                            if toks[fj].kind == .Ident && toks[fj].text == "links" && fj + 2u64 < ffi_end && toks[fj + 1u64].kind == .Colon && toks[fj + 2u64].kind == .LBracket {
+                                let lend = skip_balanced(toks, fj + 2u64, .LBracket, .RBracket)
+                                let lj: u64 = fj + 3u64
+                                while (lj < lend) {
+                                    let lbrace: u64 = if toks[lj].kind == .Ident && toks[lj].text == "Link" && lj + 1u64 < lend && toks[lj + 1u64].kind == .LBrace {
+                                        lj + 1u64
+                                    } else if toks[lj].kind == .LBrace {
+                                        lj
+                                    } else {
+                                        0u64
+                                    }
+                                    if lbrace > 0u64 {
+                                        let (lents, lars, next_lj) = parse_link_record(toks, lbrace, "all")
+                                        for le in lents { if ffi_links.len() < 128u64 { ffi_links.push(le.clone()) } }
+                                        for la in lars { if la.len() > 0u64 && ffi_archives.len() < 128u64 { ffi_archives.push(la.clone()) } }
+                                        lj = next_lj
+                                        continue
+                                    }
+                                    lj += 1u64
+                                }
+                                fj = lend
+                                continue
+                            }
+                            if toks[fj].kind == .Ident && (toks[fj].text == "common" || toks[fj].text == "linux" || toks[fj].text == "macos" || toks[fj].text == "windows") && fj + 2u64 < ffi_end && toks[fj + 1u64].kind == .Colon {
+                                let sec_t = if toks[fj].text == "common" { "all" } else { toks[fj].text.clone() }
+                                let lbrace: u64 = if toks[fj + 2u64].kind == .Ident && toks[fj + 2u64].text == "Link" && fj + 3u64 < ffi_end && toks[fj + 3u64].kind == .LBrace {
+                                    fj + 3u64
+                                } else if toks[fj + 2u64].kind == .LBrace {
+                                    fj + 2u64
+                                } else {
+                                    0u64
+                                }
+                                if lbrace > 0u64 {
+                                    let (lents, lars, next_fj) = parse_link_record(toks, lbrace, sec_t)
+                                    for le in lents { if ffi_links.len() < 128u64 { ffi_links.push(le.clone()) } }
+                                    for la in lars { if la.len() > 0u64 && ffi_archives.len() < 128u64 { ffi_archives.push(la.clone()) } }
+                                    fj = next_fj
+                                    continue
+                                }
                             }
                             fj += 1u64
                         }
@@ -662,6 +795,7 @@ pub fn parse_package_manifest(src: str, manifest_path: str) -> Option<PackageMan
         has_ffi: has_ffi
         ffi_detail: ffi_detail
         ffi_archives: ffi_archives
+        ffi_links: ffi_links
         deps: deps
         test_deps: test_deps
         grants: grants

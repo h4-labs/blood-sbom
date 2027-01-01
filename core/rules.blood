@@ -192,6 +192,14 @@ pub fn all_rule_docs() -> Vec<RuleDoc> {
             tags: ["binary", "elf", "loader", "attack.t1574.006", "cwe-427"],
             rationale: "An ELF `PT_INTERP` pointing outside standard system dynamic linker paths (or containing `..`, relative paths, `/tmp`, `/var/tmp`, `/dev/shm`) enables dynamic-loader hijacking.",
             remediation: "Relink with a trusted system dynamic linker path (e.g., `/lib64/ld-linux-x86-64.so.2`) and reject untrusted loader paths." },
+        RuleDoc { id: "BSBOM-CRYPTO-005", title: "crypto.awslc missing .Random capability (Blood 0.0.29+)", severity: "medium",
+            tags: ["blood-0.0.29", "capabilities", "crypto", "migration"],
+            rationale: "Blood 0.0.29 (#13352) requires `caps: [.Random]` on `Dep` and `Grant` entries for `crypto.awslc` to reflect AWS-LC's OS-seeded DRBG (ECDSA nonces, RSA-PSS salt, RSA blinding).",
+            remediation: "Add `caps: [.Random]` to the `crypto.awslc` `Dep` or root `Grant` entry before locking or upgrading." },
+        RuleDoc { id: "BSBOM-FFI-007", title: "Root Grant forwards allow_ffi through unauthorized parent", severity: "high",
+            tags: ["blood-0.0.29", "ffi", "capabilities", "cwe-250"],
+            rationale: "Blood 0.0.29 (#13542) requires parents forwarding `allow_ffi: true` outside the penultimate hop of a root `Grant` `via` chain to hold `allow_ffi: true` on their own edge.",
+            remediation: "Either remove transitive `allow_ffi: true` or declare explicit `allow_ffi: true` on the forwarding parent dependency edge after auditing." },
     ]
 }
 

@@ -205,6 +205,9 @@ pub fn emit_cyclonedx(report: ScanReport, pretty: bool) -> str {
     for h in report.unaudited_hits {
         if h.category == "unaudited_crypto" || h.category == "unaudited_tls" {
             let asset = if h.module_name == "std.hash.Blake3" { "BLAKE3 (std.hash.Blake3)" }
+                else if h.module_name == "crypto.Crypto.rsa" { "RSA (crypto.Crypto pre-alpha)" }
+                else if h.module_name == "crypto.Crypto.p256" { "ECDSA-P256 (crypto.Crypto pre-alpha)" }
+                else if h.module_name == "crypto.Crypto.p384" { "ECDSA-P384 (crypto.Crypto pre-alpha)" }
                 else if h.module_name == "std.crypto" { "std.crypto (pre-alpha)" }
                 else { "Blood TLS (pre-alpha)" }
             let dup = for x in cbom_seen { if x == asset { break true } } else { false }
@@ -213,8 +216,9 @@ pub fn emit_cyclonedx(report: ScanReport, pretty: bool) -> str {
             if !first_comp { out.push_byte(44u8) }
             first_comp = false
             let is_tls = h.category == "unaudited_tls"
+            let is_sig = h.module_name == "crypto.Crypto.rsa" || h.module_name == "crypto.Crypto.p256" || h.module_name == "crypto.Crypto.p384"
             let atype = if is_tls { "protocol" } else { "algorithm" }
-            let prim = if is_tls { "tls" } else { "hash" }
+            let prim = if is_tls { "tls" } else if is_sig { "signature" } else { "hash" }
             out.push_byte(123u8)
             push_kv_str(mut out, "type", "cryptographic-asset", false)
             push_kv_str(mut out, "bom-ref", "cbom:${safe_id(asset)}", true)

@@ -146,12 +146,12 @@ if (!archSnap.archives || archSnap.archives.length !== 1 || archSnap.archives[0]
 }
 console.log(`PASS [wasm-node 5]: .tar.gz inside wasm32 -> entries=${archSnap.archives[0].entry_count}, warnings=${archSnap.archives[0].warnings.length}`);
 
-// 6. Verify SARIF 2.1.0 exposes all 45 rules from WASM
+// 6. Verify SARIF 2.1.0 exposes all 47 rules from WASM
 const sarif = JSON.parse(callScan(enc.encode(sampleLock), "package.lock", "sarif"));
-if (sarif.runs[0].tool.driver.rules.length !== 45) {
-  throw new Error(`expected 45 SARIF rules in WASM, got ${sarif.runs[0].tool.driver.rules.length}`);
+if (sarif.runs[0].tool.driver.rules.length !== 47) {
+  throw new Error(`expected 47 SARIF rules in WASM, got ${sarif.runs[0].tool.driver.rules.length}`);
 }
-console.log("PASS [wasm-node 6]: SARIF 2.1.0 rules=45 inside wasm32");
+console.log("PASS [wasm-node 6]: SARIF 2.1.0 rules=47 inside wasm32");
 
 // 7. Verify zero-script SVG HTML dossier & XSS escaping inside 0-import WASM
 const xssSrc = `pub fn f() {\n  let _ = tls.awslc\n}\n`;

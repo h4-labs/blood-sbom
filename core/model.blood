@@ -173,6 +173,7 @@ pub struct PackageManifest {
     pub has_ffi: bool
     pub ffi_detail: str
     pub ffi_archives: Vec<str>
+    pub ffi_links: Vec<str>
     pub deps: Vec<DepSpec>
     pub test_deps: Vec<DepSpec>
     pub grants: Vec<GrantRule>
