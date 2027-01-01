@@ -20,6 +20,18 @@ fn is_commit_sha(s: str) -> bool {
 }
 
 /// Resolves a ScanBundle into a complete deterministic ScanReport.
+priv fn is_risky_ffi_export(sym: str) -> bool {
+    let s = sym.trim()
+    if s.len() == 0u64 || s.contains("*") || s.contains("?") { return true }
+    if s.starts_with("blood_") || s.starts_with("__libc_") { return true }
+    s == "malloc" || s == "free" || s == "calloc" || s == "realloc"
+        || s == "main" || s == "_start"
+        || s == "dlopen" || s == "dlsym"
+        || s == "system" || s == "popen"
+        || s == "execve" || s == "execl" || s == "execvp"
+        || s == "WinExec" || s.starts_with("CreateProcess") || s.starts_with("LoadLibrary")
+}
+
 pub fn analyze_bundle(bundle: ScanBundle) -> ScanReport {
     let key = derive_sip_key("blood-sbom:capgraph:v1", bundle.root_name)
     let idx_map: std.SecureMap<str, u64> = std.SecureMap.with_key(key)
@@ -109,6 +121,45 @@ pub fn analyze_bundle(bundle: ScanBundle) -> ScanReport {
                         file: pkg.manifest_path.clone()
                         line: 1u64
                         evidence: ev
+                    })
+                }
+            }
+        }
+        // Blood 0.0.30 (#14142): Link.exports audit
+        let is_root_pkg = pkg.manifest_path == "package.blood" || pkg.name == bundle.root_name
+        for lk in pkg.ffi_links {
+            let pos = try { std.text.find(lk, ":export=")? } catch { std.NotFound { .. } => lk.len() }
+            if pos < lk.len() {
+                let sym = lk[(pos + 8u64)..lk.len()].clone()
+                if !is_root_pkg {
+                    findings.push(Finding {
+                        rule_id: "BSBOM-FFI-008"
+                        severity: .High
+                        message: "Non-root package '${pkg.name}' declares Ffi.links export '$sym' (ignored outside local root in Blood 0.0.30+ #14142)"
+                        component: pkg.name.clone()
+                        file: pkg.manifest_path.clone()
+                        line: 1u64
+                        evidence: lk.clone()
+                    })
+                } else if is_risky_ffi_export(sym) {
+                    findings.push(Finding {
+                        rule_id: "BSBOM-FFI-008"
+                        severity: .High
+                        message: "Root package '${pkg.name}' declares risky or reserved Ffi.links export '$sym' (Blood 0.0.30+ #14142)"
+                        component: pkg.name.clone()
+                        file: pkg.manifest_path.clone()
+                        line: 1u64
+                        evidence: lk.clone()
+                    })
+                } else {
+                    findings.push(Finding {
+                        rule_id: "BSBOM-FFI-009"
+                        severity: .Medium
+                        message: "Root package '${pkg.name}' exports C symbol '$sym' via Ffi.links (disables forced -fvisibility=hidden on root C unit)"
+                        component: pkg.name.clone()
+                        file: pkg.manifest_path.clone()
+                        line: 1u64
+                        evidence: lk.clone()
                     })
                 }
             }

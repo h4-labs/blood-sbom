@@ -767,7 +767,7 @@ test "CycloneDX 1.6 ingest and cross-SBOM diff" {
 
 test "rules catalog contains 45 unique rules and matches SARIF" {
     let docs = all_rule_docs()
-    assert docs.len() == 47u64
+    assert docs.len() == 49u64
     for i in 0..docs.len() {
         for j in (i + 1u64)..docs.len() {
             assert docs[i].id != docs[j].id
@@ -1024,7 +1024,7 @@ test "CycloneDX 1.6 CBOM includes native OpenSSL binary symbols" {
 
 test "rule tags, CWE taxonomy, and SARIF properties.tags" {
     let docs = all_rule_docs()
-    assert docs.len() == 47u64
+    assert docs.len() == 49u64
     for d in docs {
         assert d.tags.len() >= 2u64
     }
@@ -1469,7 +1469,7 @@ test "v1.5.0 emit_html produces zero-script CSP SVG dossier with full XSS escapi
     assert doc.contains("&lt;img src=x onerror=alert(2)&gt;")
     assert doc.contains("tls.awslc: true")
     assert doc.contains("src/&lt;b&gt;a&lt;/b&gt;.blood:7")
-    assert doc.contains("blood-sbom 1.6.0 Supply-Chain")
+    assert doc.contains("blood-sbom 1.7.0 Supply-Chain")
 }
 
 
@@ -1595,4 +1595,60 @@ fn sign_all(sk: [u8], msg: [u8]) {
     assert cdx.contains("ECDSA-P384 (crypto.Crypto pre-alpha)")
     assert cdx.contains("\"primitive\":\"signature\"")
     assert cdx.contains("\"value\":\"false\"")
+}
+
+test "Blood 0.0.30 parses Link.exports and emits BSBOM-FFI-008/009" {
+    let root_src = """
+Package {
+    name: "cdylib_root"
+    version: "0.1.0"
+    toolchain: "0.0.30"
+    caps: []
+    ffi: Ffi {
+        links: [
+            Link {
+                target: "linux-x64"
+                c_sources: ["plugin.c"]
+                exports: ["plugin_init", "blood_alloc", "system"]
+            }
+        ]
+    }
+}
+"""
+    let dep_src = """
+Package {
+    name: "dep_mod"
+    version: "0.1.0"
+    toolchain: "0.0.30"
+    caps: []
+    ffi: Ffi {
+        links: [
+            Link {
+                target: "linux-x64"
+                c_sources: ["helper.c"]
+                exports: ["helper_sym"]
+            }
+        ]
+    }
+}
+"""
+    let bun = empty_bundle("cdylib_root")
+    match parse_package_manifest(root_src, "package.blood") {
+        .Some(pm) => {
+            assert pm.ffi_links.contains("linux-x64:export=plugin_init")
+            assert pm.ffi_links.contains("linux-x64:export=blood_alloc")
+            bun.packages.push(pm)
+        }
+        .None => { assert false }
+    }
+    match parse_package_manifest(dep_src, "deps/dep_mod/package.blood") {
+        .Some(pm) => bun.packages.push(pm)
+        .None => { assert false }
+    }
+    let rep = analyze_bundle(bun)
+    let saw_009 = for f in rep.findings { if f.rule_id == "BSBOM-FFI-009" && f.message.contains("plugin_init") { break true } } else { false }
+    let saw_008_hook = for f in rep.findings { if f.rule_id == "BSBOM-FFI-008" && f.message.contains("blood_alloc") { break true } } else { false }
+    let saw_008_sys = for f in rep.findings { if f.rule_id == "BSBOM-FFI-008" && f.message.contains("system") { break true } } else { false }
+    let saw_008_dep = for f in rep.findings { if f.rule_id == "BSBOM-FFI-008" && f.message.contains("helper_sym") { break true } } else { false }
+    assert saw_009 && saw_008_hook && saw_008_sys && saw_008_dep
 }

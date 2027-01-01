@@ -200,6 +200,14 @@ pub fn all_rule_docs() -> Vec<RuleDoc> {
             tags: ["blood-0.0.29", "ffi", "capabilities", "cwe-250"],
             rationale: "Blood 0.0.29 (#13542) requires parents forwarding `allow_ffi: true` outside the penultimate hop of a root `Grant` `via` chain to hold `allow_ffi: true` on their own edge.",
             remediation: "Either remove transitive `allow_ffi: true` or declare explicit `allow_ffi: true` on the forwarding parent dependency edge after auditing." },
+        RuleDoc { id: "BSBOM-FFI-008", title: "Risky, reserved, or non-root Ffi.links exports (Blood 0.0.30+)", severity: "high",
+            tags: ["blood-0.0.30", "ffi", "cdylib", "cwe-668"],
+            rationale: "Blood 0.0.30 (#14142) honors `Link.exports` only on the local root package and rejects reserved runtime hooks. Non-root declarations are silently ignored, while exporting wildcards or dangerous libc/runtime symbols widens native attack surface.",
+            remediation: "Move valid `exports` to the local root `package.blood`, remove wildcards, and never export runtime hooks (`blood_*`), allocators, or process-exec symbols." },
+        RuleDoc { id: "BSBOM-FFI-009", title: "Root Ffi.links exports expands cdylib public ABI (Blood 0.0.30+)", severity: "medium",
+            tags: ["blood-0.0.30", "ffi", "cdylib", "abi"],
+            rationale: "In Blood 0.0.30 (#14142), non-empty `Link.exports` disables forced `-fvisibility=hidden` on root C units during `--emit cdylib` builds, exposing named C symbols in `.dynsym` / export tables.",
+            remediation: "Review every listed symbol in `Link.exports`, keep internal helpers `static`, and verify the produced cdylib export table." },
     ]
 }
 

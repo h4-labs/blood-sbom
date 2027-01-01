@@ -1,6 +1,6 @@
 # blood-sbom
 
-Supply-chain SBOM, CBOM, OpenVEX, cross-file call-graph reachability, per-package AST least-privilege auditor, archive & binary hardening inspector, declarative policy engine, SARIF baseline gating, and read-only stdio MCP server for the [Blood](https://github.com/anomalyco/blood) ecosystem — written in pure Blood (`0.0.29`).
+Supply-chain SBOM, CBOM, OpenVEX, cross-file call-graph reachability, per-package AST least-privilege auditor, archive & binary hardening inspector, declarative policy engine, SARIF baseline gating, and read-only stdio MCP server for the [Blood](https://github.com/anomalyco/blood) ecosystem — written in pure Blood (`0.0.30`).
 
 - **Zero external Blood dependencies:** `core/` declares `deps: []`, `caps: []`, and `test_caps: []`.
 - **Compiler-enforced minimal CLI & MCP server:** `cli/` declares `caps: [.Fs, .Stdio, .Env]` (`.Env` solely for `std.os.args()`). Zero `.Net`, zero `.Process`, zero `allow_ffi`. Proven by 9 compile-time negative-control packages (`tests/run_leak_controls.sh`).
@@ -51,7 +51,7 @@ Full source + manifest/lockfile scans correlated against `hashgraph-online/blood
 ## GitHub Action
 
 ```yaml
-- uses: h4-labs/blood-sbom@v1.6.0
+- uses: h4-labs/blood-sbom@v1.7.0
   with:
     path: .
     format: sarif
