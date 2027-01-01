@@ -2,6 +2,22 @@
 // Covers manifests, lockfiles (package.lock & thorn.lock), capability graphs,
 // unaudited crypto/TLS exposure, binary inspection, advisories, and findings.
 
+@derive(Copy)
+pub enum SbomErrorKind {
+    Parse
+    Format
+    Io
+}
+
+pub struct SbomError {
+    pub kind: SbomErrorKind
+    pub message: str
+}
+
+pub fn sbom_err(kind: SbomErrorKind, message: str) -> SbomError {
+    SbomError { kind: kind, message: message.clone() }
+}
+
 pub const CAP_FS: u16 = 1u16
 pub const CAP_NET: u16 = 2u16
 pub const CAP_PROCESS: u16 = 4u16

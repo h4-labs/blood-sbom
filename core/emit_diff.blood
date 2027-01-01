@@ -211,12 +211,12 @@ pub fn emit_snapshot_json(report: ScanReport, pretty: bool) -> str {
 }
 
 /// Parses a previously emitted `blood-sbom-snapshot/v1` JSON document back into ScanReport.
-pub fn parse_snapshot_json(src: str) -> Result<ScanReport, str> {
+pub fn parse_snapshot_json(src: str) -> Result<ScanReport, SbomError> {
     let bytes = std.bytes.of_str(src)
     let root = std.json.Cursor.new(bytes.view_of())
     let schema = json_str_or(root, "schema", "")
     if schema != "blood-sbom-snapshot/v1" {
-        return .Err("unsupported snapshot schema: $schema")
+        return .Err(sbom_err(.Parse, "unsupported snapshot schema: $schema"))
     }
     let root_name = json_str_or(root, "root_name", "unknown")
     let root_version = json_str_or(root, "root_version", "0.0.0")

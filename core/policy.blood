@@ -49,12 +49,12 @@ pub fn default_policy() -> OrgPolicy {
     }
 }
 
-pub fn parse_policy_json(src: str) -> Result<OrgPolicy, str> {
+pub fn parse_policy_json(src: str) -> Result<OrgPolicy, SbomError> {
     let bytes = std.bytes.of_str(src)
     let root = std.json.Cursor.new(bytes.view_of())
-    let kind = try { root.kind()? } catch { std.json.Bad { .. } => return .Err("invalid policy JSON") }
+    let kind = try { root.kind()? } catch { std.json.Bad { .. } => return .Err(sbom_err(.Parse, "invalid policy JSON")) }
     if kind != .Object {
-        return .Err("policy root must be a JSON object")
+        return .Err(sbom_err(.Parse, "policy root must be a JSON object"))
     }
     let pol = default_policy()
     match json_opt_field(root, "allowed_caps") {

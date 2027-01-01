@@ -118,24 +118,24 @@ pub fn scan_target(
     scan_sources: bool,
     max_src_files: u64,
     excludes: [str] = [],
-) -> Result<ScanReport, str> needs { std.sys.Fs } {
+) -> Result<ScanReport, SbomError> needs { std.sys.Fs } {
     let name = basename(target_path)
     let bundle = empty_bundle(name)
 
     if advisories_path.len() > 0u64 {
         let adv_txt = try { std.sys.Fs.read_text(advisories_path)? } catch {
-            _ => return .Err("failed to read advisories file: $advisories_path")
+            _ => return .Err(sbom_err(.Io, "failed to read advisories file: $advisories_path"))
         }
         match parse_advisories_json(adv_txt) {
             .Ok(advs) => bundle.advisories = advs
-            .Err(e) => return .Err("advisories parse error: $e")
+            .Err(e) => return .Err(sbom_err(.Parse, "advisories parse error: ${e.message}"))
         }
     }
 
     if !is_dir(target_path) {
         // Single-file mode (binary, package.lock, thorn.lock, package.blood, workspace.blood, .blood)
         let bytes = try { std.sys.Fs.read(target_path)? } catch {
-            _ => return .Err("cannot read path: $target_path")
+            _ => return .Err(sbom_err(.Io, "cannot read path: $target_path"))
         }
         let bname = basename(target_path)
         bundle.files_scanned = 1u64
@@ -165,7 +165,7 @@ pub fn scan_target(
                         bundle.toolchain = ws.toolchain.clone()
                         bundle.workspace = .Some(ws)
                     }
-                    .None => return .Err("failed to parse workspace.blood")
+                    .None => return .Err(sbom_err(.Parse, "failed to parse workspace.blood"))
                 }
             } else if bname == "package.blood" {
                 match parse_package_manifest(txt, bname) {
@@ -175,7 +175,7 @@ pub fn scan_target(
                         if pm.toolchain.len() > 0u64 { bundle.toolchain = pm.toolchain.clone() }
                         bundle.packages.push(pm)
                     }
-                    .None => return .Err("failed to parse package.blood")
+                    .None => return .Err(sbom_err(.Parse, "failed to parse package.blood"))
                 }
             } else if bname.ends_with(".blood") {
                 bundle.unaudited_hits = scan_blood_source(txt, bname)
@@ -239,7 +239,7 @@ pub fn scan_target(
             bundle.bytes_scanned += txt.len()
             match parse_thorn_lock(txt, rel) {
                 .Ok(tl) => bundle.thorn_locks.push(tl)
-                .Err(err) => bundle.parse_warnings.push(err)
+                .Err(err) => bundle.parse_warnings.push(err.message)
             }
         } else if is_archive_name(fname) {
             let bs = try { std.sys.Fs.read(full)? } catch { std.sys.IoError { .. } => continue }
@@ -350,25 +350,25 @@ Trust boundary: caps = [.Fs, .Stdio, .Env] (.Env solely for argv). Zero .Net, .P
     write_stdout(msg)
 }
 
-fn apply_baseline_file(rep: ScanReport, baseline_path: str) -> Result<(ScanReport, u64), str> needs { std.sys.Fs } {
+fn apply_baseline_file(rep: ScanReport, baseline_path: str) -> Result<(ScanReport, u64), SbomError> needs { std.sys.Fs } {
     if baseline_path.len() == 0u64 { return .Ok((rep.clone(), 0u64)) }
     let txt = try { std.sys.Fs.read_text(baseline_path)? } catch {
-        std.sys.IoError { .. } | std.Malformed { .. } => return .Err("failed to read baseline SARIF: $baseline_path")
+        std.sys.IoError { .. } | std.Malformed { .. } => return .Err(sbom_err(.Io, "failed to read baseline SARIF: $baseline_path"))
     }
     match parse_sarif_fingerprints(txt) {
         .Ok(fps) => .Ok(apply_sarif_baseline(rep, fps.view_of()))
-        .Err(e) => .Err("baseline parse error: $e")
+        .Err(e) => .Err(sbom_err(.Parse, "baseline parse error: ${e.message}"))
     }
 }
 
-fn check_org_policy_file(rep: ScanReport, policy_path: str, today: str) -> Result<Vec<str>, str> needs { std.sys.Fs } {
+fn check_org_policy_file(rep: ScanReport, policy_path: str, today: str) -> Result<Vec<str>, SbomError> needs { std.sys.Fs } {
     if policy_path.len() == 0u64 { return .Ok([]) }
     let txt = try { std.sys.Fs.read_text(policy_path)? } catch {
-        _ => return .Err("failed to read policy file: $policy_path")
+        _ => return .Err(sbom_err(.Io, "failed to read policy file: $policy_path"))
     }
     match parse_policy_json(txt) {
         .Ok(pol) => .Ok(evaluate_org_policy(rep, pol, today))
-        .Err(e) => .Err("policy parse error: $e")
+        .Err(e) => .Err(sbom_err(.Parse, "policy parse error: ${e.message}"))
     }
 }
 
@@ -523,7 +523,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         let target = if positionals.len() > 0u64 { positionals[0].clone() } else { "." }
         let rep = match scan_target(target, adv_path, true, 2048u64, excludes.view_of()) {
             .Ok(r) => r
-            .Err(e) => { std.sys.Stdio.eprintln("blood-sbom: $e"); return 1u8 }
+            .Err(e) => { std.sys.Stdio.eprintln("blood-sbom: ${e.message}"); return 1u8 }
         }
         let rendered = emit_reachability_json(rep.reachability, pretty)
         return if write_output(rendered, out_path) { 0u8 } else { 1u8 }
@@ -533,7 +533,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         let target = if positionals.len() > 0u64 { positionals[0].clone() } else { "." }
         let rep = match scan_target(target, adv_path, true, 2048u64, excludes.view_of()) {
             .Ok(r) => r
-            .Err(e) => { std.sys.Stdio.eprintln("blood-sbom: $e"); return 1u8 }
+            .Err(e) => { std.sys.Stdio.eprintln("blood-sbom: ${e.message}"); return 1u8 }
         }
         let raw = emit_fix_caps(rep, fmt)
         let rendered = if fmt == "json" { maybe_pretty(raw, pretty) } else { raw }
@@ -595,11 +595,11 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         }
         let base_rep = match parse_any_sbom_json(base_txt) {
             .Ok(r) => r
-            .Err(e) => { std.sys.Stdio.eprintln("blood-sbom: bad base SBOM: $e"); return 1u8 }
+            .Err(e) => { std.sys.Stdio.eprintln("blood-sbom: bad base SBOM: ${e.message}"); return 1u8 }
         }
         let head_rep = match parse_any_sbom_json(head_txt) {
             .Ok(r) => r
-            .Err(e) => { std.sys.Stdio.eprintln("blood-sbom: bad head SBOM: $e"); return 1u8 }
+            .Err(e) => { std.sys.Stdio.eprintln("blood-sbom: bad head SBOM: ${e.message}"); return 1u8 }
         }
         let diff = diff_reports(base_rep, head_rep)
         let rendered = if fmt == "json" {
@@ -636,12 +636,12 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         let target = positionals[0].clone()
         let raw_rep = match scan_target(target, adv_path, false, 0u64) {
             .Ok(r) => r
-            .Err(e) => { std.sys.Stdio.eprintln("blood-sbom: $e"); return 1u8 }
+            .Err(e) => { std.sys.Stdio.eprintln("blood-sbom: ${e.message}"); return 1u8 }
         }
         let rep = filter_findings(raw_rep, tag_filter, min_sev)
         let rendered = match render_report(rep, fmt, pretty) {
             .Ok(s) => s
-            .Err(e) => { std.sys.Stdio.eprintln("blood-sbom: $e"); return 2u8 }
+            .Err(e) => { std.sys.Stdio.eprintln("blood-sbom: ${e.message}"); return 2u8 }
         }
         if !write_output(rendered, out_path) { return 1u8 }
         let policy = GatePolicy {
@@ -654,7 +654,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         let reasons = evaluate_gate(rep, policy)
         let pol_reasons = match check_org_policy_file(rep, policy_path, today_date) {
             .Ok(vs) => vs
-            .Err(e) => { std.sys.Stdio.eprintln("blood-sbom: $e"); return 1u8 }
+            .Err(e) => { std.sys.Stdio.eprintln("blood-sbom: ${e.message}"); return 1u8 }
         }
         for v in pol_reasons { reasons.push(v.clone()) }
         if reasons.len() > 0u64 {
@@ -668,11 +668,11 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         let target = if positionals.len() > 0u64 { positionals[0].clone() } else { "." }
         let raw_rep = match scan_target(target, adv_path, scan_sources, 2048u64, excludes.view_of()) {
             .Ok(r) => r
-            .Err(e) => { std.sys.Stdio.eprintln("blood-sbom: $e"); return 1u8 }
+            .Err(e) => { std.sys.Stdio.eprintln("blood-sbom: ${e.message}"); return 1u8 }
         }
         let (base_rep, suppressed) = match apply_baseline_file(raw_rep, baseline_path) {
             .Ok(pair) => pair
-            .Err(e) => { std.sys.Stdio.eprintln("blood-sbom: $e"); return 1u8 }
+            .Err(e) => { std.sys.Stdio.eprintln("blood-sbom: ${e.message}"); return 1u8 }
         }
         let rep = filter_findings(base_rep, tag_filter, min_sev)
         if suppressed > 0u64 {
@@ -681,7 +681,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         if cmd != "gate" || out_path.len() > 0u64 {
             let rendered = match render_report(rep, fmt, pretty) {
                 .Ok(s) => s
-                .Err(e) => { std.sys.Stdio.eprintln("blood-sbom: $e"); return 2u8 }
+                .Err(e) => { std.sys.Stdio.eprintln("blood-sbom: ${e.message}"); return 2u8 }
             }
             if !write_output(rendered, out_path) { return 1u8 }
         } else {
@@ -697,7 +697,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         let reasons = evaluate_gate(rep, policy)
         let pol_reasons = match check_org_policy_file(rep, policy_path, today_date) {
             .Ok(vs) => vs
-            .Err(e) => { std.sys.Stdio.eprintln("blood-sbom: $e"); return 1u8 }
+            .Err(e) => { std.sys.Stdio.eprintln("blood-sbom: ${e.message}"); return 1u8 }
         }
         for v in pol_reasons { reasons.push(v.clone()) }
         if reasons.len() > 0u64 {
