@@ -242,4 +242,13 @@ if (!diffErr.error) {
   throw new Error("expected JSON error for bad base SBOM");
 }
 console.log("PASS [wasm-node 8]: bsbom_diff JSON + SVG + SARIF 2.1.0 + JUnit XML + XSS escape + error handling inside wasm32");
+const scanIntoto = JSON.parse(callScan(enc.encode('Package {\n  name: "wapp"\n  version: "0.2.0"\n  caps: [.Fs]\n}\n'), "package.blood", "intoto"));
+if (scanIntoto._type !== "https://in-toto.io/Statement/v1" || scanIntoto.predicateType !== "https://h4-labs.github.io/blood-sbom/predicates/sbom-scan/v1" || !/^[0-9a-f]{64}$/.test(scanIntoto.subject[0].digest.sha256)) {
+  throw new Error("bsbom_scan intoto failed: " + JSON.stringify(scanIntoto));
+}
+const diffIntoto = JSON.parse(callDiff(enc.encode(baseCdx), enc.encode(headCdx), "intoto"));
+if (diffIntoto._type !== "https://in-toto.io/Statement/v1" || diffIntoto.predicateType !== "https://h4-labs.github.io/blood-sbom/predicates/sbom-diff/v1" || diffIntoto.predicate.netNewCapsCount !== 2 || !/^[0-9a-f]{64}$/.test(diffIntoto.subject[0].digest.sha256)) {
+  throw new Error("bsbom_diff intoto failed: " + JSON.stringify(diffIntoto));
+}
+console.log("PASS [wasm-node 9]: bsbom_scan + bsbom_diff in-toto Statement v1 verified inside 0-import wasm32");
 console.log("ALL WASM32 NODE RUNTIME TESTS PASSED");

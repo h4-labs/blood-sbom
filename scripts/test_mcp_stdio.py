@@ -60,7 +60,7 @@ def main():
             # 1. initialize
             r1 = send_recv(proc, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
             assert r1["result"]["serverInfo"]["name"] == "blood-sbom", r1
-            assert r1["result"]["serverInfo"]["version"] == "1.10.0", r1
+            assert r1["result"]["serverInfo"]["version"] == "1.11.0", r1
             assert r1["result"]["protocolVersion"] == "2026-07-28", r1
 
             # 2. notification produces no response
@@ -129,7 +129,7 @@ def main():
             assert "default-src 'none'" in html_doc
             assert "<script" not in html_doc.lower()
             assert "<svg" in html_doc
-            assert "blood-sbom 1.10.0 Supply-Chain" in html_doc
+            assert "blood-sbom 1.11.0 Supply-Chain" in html_doc
             assert "capability-authority graph" in html_doc
 
             # 8. sbom_least_privilege
@@ -177,6 +177,27 @@ def main():
             dsvg = r9s["result"]["content"][0]["text"]
             assert dsvg.startswith("<svg ") and 'data-verdict="regressed"' in dsvg and "<script" not in dsvg.lower(), dsvg[:120]
 
+            # 11a2. sbom_scan & sbom_diff intoto (in-toto Statement v1)
+            r5i = send_recv(proc, {
+                "jsonrpc": "2.0", "id": 52, "method": "tools/call",
+                "params": {"name": "sbom_scan", "arguments": {"path": REPO, "format": "intoto", "exclude": "tests/fixtures"}},
+            })
+            assert not r5i["result"]["isError"], r5i
+            sit = json.loads(r5i["result"]["content"][0]["text"])
+            assert sit["_type"] == "https://in-toto.io/Statement/v1"
+            assert sit["predicateType"] == "https://h4-labs.github.io/blood-sbom/predicates/sbom-scan/v1"
+            assert len(sit["subject"]) >= 1 and all(len(s["digest"]["sha256"]) == 64 for s in sit["subject"])
+
+            r9i = send_recv(proc, {
+                "jsonrpc": "2.0", "id": 93, "method": "tools/call",
+                "params": {"name": "sbom_diff", "arguments": {"base": base_cdx, "head": head_cdx, "format": "intoto"}},
+            })
+            assert not r9i["result"]["isError"], r9i
+            dit = json.loads(r9i["result"]["content"][0]["text"])
+            assert dit["_type"] == "https://in-toto.io/Statement/v1"
+            assert dit["predicateType"] == "https://h4-labs.github.io/blood-sbom/predicates/sbom-diff/v1"
+            assert dit["predicate"]["netNewCapsCount"] == 1
+
             # 11b. sbom_reachability & sbom_fix_caps
             r_cg = send_recv(proc, {
                 "jsonrpc": "2.0", "id": 91, "method": "tools/call",
@@ -205,7 +226,7 @@ def main():
             proc.stdin.close()
             rc = proc.wait(timeout=10)
             assert rc == 0, f"mcp server exited {rc}, stderr={proc.stderr.read()}"
-            print("MCP STDIO OK: 17/17 checks passed (9 tools, 49 rules, html, diff svg, tags, exclude, reachability, fix-caps, CDX/SPDX diff, errors)")
+            print("MCP STDIO OK: 19/19 checks passed (9 tools, 49 rules, html, diff svg, intoto v1, tags, exclude, reachability, fix-caps, CDX/SPDX diff, errors)")
         finally:
             if proc.poll() is None:
                 proc.kill()

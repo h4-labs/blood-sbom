@@ -1,6 +1,6 @@
 // Unified pure-Blood public facade for blood-sbom (caps: [], deps: []).
 
-pub const VERSION: str = "1.10.0"
+pub const VERSION: str = "1.11.0"
 
 /// Renders a ScanReport in the requested format:
 /// "cdx" | "cyclonedx" | "spdx" | "vex" | "openvex" | "sarif" | "json" | "md" | "mermaid" | "dot" | "html"
@@ -19,7 +19,8 @@ pub fn render_report(report: ScanReport, fmt: str, pretty: bool) -> Result<str, 
         "dot" => .Ok(emit_dot(report))
         "html" => .Ok(emit_html(report))
         "capgraph-svg" => .Ok(emit_capgraph_svg(report))
-        _ => .Err(sbom_err(.Format, "unsupported format '$fmt' (expected cdx|spdx|vex|sarif|json|md|mermaid|dot|html|capgraph-svg)"))
+        "intoto" => .Ok(emit_intoto_scan(report))
+        _ => .Err(sbom_err(.Format, "unsupported format '$fmt' (expected cdx|spdx|vex|sarif|json|md|mermaid|dot|html|capgraph-svg|intoto)"))
     }
 }
 
@@ -202,6 +203,7 @@ pub fn diff_snapshot_bytes(base: [u8], head: [u8], fmt: str) -> Result<str, Sbom
         "svg" => .Ok(emit_diff_svg(diff))
         "sarif" => .Ok(emit_diff_sarif(diff))
         "junit" => .Ok(emit_diff_junit(diff))
-        _ => .Err(sbom_err(.Format, "unsupported diff format '$fmt' (expected json|md|svg|sarif|junit)"))
+        "intoto" => .Ok(emit_intoto_diff(diff))
+        _ => .Err(sbom_err(.Format, "unsupported diff format '$fmt' (expected json|md|svg|sarif|junit|intoto)"))
     }
 }

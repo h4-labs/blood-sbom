@@ -816,3 +816,100 @@ pub fn emit_diff_junit(diff: SnapshotDiff) -> str {
     out.push_str("  </testsuite>\n</testsuites>\n")
     std.text.from_utf8_lossy(out.view_of())
 }
+
+fn push_sbom_intoto_subject(mut out: std.bytes.Bytes, first: bool, name: str, digest: str) -> bool {
+    if !is_hex_len(digest, 64u64) { return first }
+    if !first { out.push_byte(44u8) }
+    out.push_str("{\"name\":")
+    push_json_str(mut out, name)
+    out.push_str(",\"digest\":{\"sha256\":")
+    push_json_str(mut out, digest)
+    out.push_str("}}")
+    false
+}
+
+/// Emits an in-toto Statement v1 envelope (`https://in-toto.io/Statement/v1`) for a ScanReport.
+/// Subject includes the canonical snapshot digest plus every inspected binary carrying a valid 64-hex SHA-256.
+pub fn emit_intoto_scan(report: ScanReport) -> str {
+    let snap_sha = sha256_str_hex(emit_snapshot_json(report, false))
+    let high_crit: u64 = 0u64
+    for f in report.findings {
+        if severity_rank(f.severity) >= severity_rank(.High) {
+            high_crit += 1u64
+        }
+    }
+    let tls_be = if report.tls_disabled_explicit { "disabled" } else if report.tls_awslc_explicit { "awslc" } else if report.tls_openssl_explicit { "openssl" } else { "default" }
+    let out = std.bytes.Bytes.with_capacity(2048u64)
+    out.push_str("{\"_type\":\"https://in-toto.io/Statement/v1\",\"subject\":[")
+    let first = push_sbom_intoto_subject(mut out, true, "${report.root_name}@${report.root_version}", snap_sha)
+    for bi in report.binaries {
+        first = push_sbom_intoto_subject(mut out, first, bi.path, bi.sha256)
+    }
+    out.push_str("],\"predicateType\":\"https://h4-labs.github.io/blood-sbom/predicates/sbom-scan/v1\",\"predicate\":{\"producer\":{\"name\":\"blood-sbom\",\"version\":")
+    push_json_str(mut out, VERSION)
+    out.push_str(",\"coreCaps\":[]},\"rootName\":")
+    push_json_str(mut out, report.root_name)
+    out.push_str(",\"rootVersion\":")
+    push_json_str(mut out, report.root_version)
+    out.push_str(",\"toolchain\":")
+    push_json_str(mut out, report.toolchain)
+    out.push_str(",\"effectiveCaps\":")
+    push_json_str(mut out, cap_summary(report.total_effective_caps))
+    out.push_str(",\"observedCaps\":")
+    push_json_str(mut out, cap_summary(report.observed_caps))
+    out.push_str(",\"recommendedCaps\":")
+    push_json_str(mut out, cap_summary(report.recommended_caps))
+    out.push_str(",\"hasCycles\":${report.has_cycles},\"nodeCount\":${report.nodes.len()},\"binaryCount\":${report.binaries.len()},\"archiveCount\":${report.archives.len()},\"findingCount\":${report.findings.len()},\"highOrCriticalCount\":${high_crit},\"vexCount\":${report.vex.len()},\"tlsBackend\":")
+    push_json_str(mut out, tls_be)
+    out.push_str(",\"findings\":[")
+    let flim = if report.findings.len() < 128u64 { report.findings.len() } else { 128u64 }
+    for fi in 0u64..flim {
+        if fi > 0u64 { out.push_byte(44u8) }
+        let fd = report.findings[fi]
+        out.push_str("{\"ruleId\":")
+        push_json_str(mut out, fd.rule_id)
+        out.push_str(",\"severity\":")
+        push_json_str(mut out, severity_str(fd.severity))
+        out.push_str(",\"component\":")
+        push_json_str(mut out, fd.component)
+        out.push_str(",\"file\":")
+        push_json_str(mut out, fd.file)
+        out.push_str(",\"line\":${fd.line}}")
+    }
+    out.push_str("]}}")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Emits an in-toto Statement v1 envelope (`https://in-toto.io/Statement/v1`) for a SnapshotDiff.
+pub fn emit_intoto_diff(diff: SnapshotDiff) -> str {
+    let diff_sha = sha256_str_hex(emit_diff_json(diff, false))
+    let out = std.bytes.Bytes.with_capacity(2048u64)
+    out.push_str("{\"_type\":\"https://in-toto.io/Statement/v1\",\"subject\":[")
+    let _ = push_sbom_intoto_subject(mut out, true, "blood-sbom-diff/v1:${diff.base_name}->${diff.head_name}", diff_sha)
+    out.push_str("],\"predicateType\":\"https://h4-labs.github.io/blood-sbom/predicates/sbom-diff/v1\",\"predicate\":{\"producer\":{\"name\":\"blood-sbom\",\"version\":")
+    push_json_str(mut out, VERSION)
+    out.push_str(",\"coreCaps\":[]},\"base\":")
+    push_json_str(mut out, diff.base_name)
+    out.push_str(",\"head\":")
+    push_json_str(mut out, diff.head_name)
+    out.push_str(",\"netNewCapsCount\":${diff.net_new_caps_count},\"widenedCaps\":")
+    push_str_array(mut out, diff.widened_caps.view_of())
+    out.push_str(",\"narrowedCaps\":")
+    push_str_array(mut out, diff.narrowed_caps.view_of())
+    out.push_str(",\"newFfi\":")
+    push_str_array(mut out, diff.new_ffi.view_of())
+    out.push_str(",\"newUnaudited\":")
+    push_str_array(mut out, diff.new_unaudited.view_of())
+    out.push_str(",\"newHighFindings\":")
+    push_str_array(mut out, diff.new_high_findings.view_of())
+    out.push_str(",\"newBinaryImports\":")
+    push_str_array(mut out, diff.new_binary_imports.view_of())
+    out.push_str(",\"addedDeps\":")
+    push_str_array(mut out, diff.added_deps.view_of())
+    out.push_str(",\"changedVersions\":")
+    push_str_array(mut out, diff.changed_versions.view_of())
+    out.push_str(",\"removedDeps\":")
+    push_str_array(mut out, diff.removed_deps.view_of())
+    out.push_str("}}")
+    std.text.from_utf8_lossy(out.view_of())
+}
