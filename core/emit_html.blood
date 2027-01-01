@@ -42,6 +42,184 @@ fn push_html_svg_bar(mut out: std.bytes.Bytes, label: str, count: u64, max_c: u6
     out.push_str("<text x=\"500\" y=\"${y + 13u64}\" fill=\"#8b949e\" font-size=\"12\" font-family=\"ui-monospace,monospace\">${count}</text>")
 }
 
+fn cg_trunc(s: str, max_len: u64) -> str {
+    if s.len() <= max_len { return s.clone() }
+    let end = if max_len > 2u64 { max_len - 2u64 } else { max_len }
+    loop {
+        if end > 0u64 && !s.is_char_boundary(end) { end -= 1u64; continue }
+        break
+    }
+    "${s[0u64..end]}.."
+}
+
+/// Emits a zero-script layered SVG capability-authority & FFI-escalation graph (`caps: []`).
+pub fn emit_capgraph_svg_into(mut out: std.bytes.Bytes, r: ScanReport) {
+    let max_n: u64 = 40u64
+    let total_n = r.nodes.len()
+    let n = if total_n > max_n { max_n } else { total_n }
+    let key = derive_sip_key("blood-sbom:capgraph-svg:v1", r.root_name)
+    let id_map: std.SecureMap<str, u64> = std.SecureMap.with_key(key)
+    for i in 0u64..n {
+        id_map.insert(r.nodes[i].name.clone(), i)
+    }
+
+    // BFS topological layering from workspace-package roots (fallback: index 0)
+    let layers: Vec<i64> = Vec.filled(n, -1i64)
+    let q: Vec<u64> = []
+    for i in 0u64..n {
+        if r.nodes[i].kind == "workspace-package" {
+            layers[i] = 0i64
+            q.push(i)
+        }
+    }
+    if q.len() == 0u64 && n > 0u64 {
+        layers[0] = 0i64
+        q.push(0u64)
+    }
+    let head: u64 = 0u64
+    let max_layer: u64 = 0u64
+    while head < q.len() {
+        let u = q[head]
+        head += 1u64
+        let next_l = layers[u] + 1i64
+        if next_l > 8i64 { continue }
+        for dn in r.nodes[u].deps {
+            match id_map.get_cloned_str(dn) {
+                .Some(v) => {
+                    if layers[v] < 0i64 {
+                        layers[v] = next_l
+                        if next_l.to_u64() > max_layer { max_layer = next_l.to_u64() }
+                        q.push(v)
+                    }
+                }
+                .None => {}
+            }
+        }
+    }
+    for i in 0u64..n {
+        if layers[i] < 0i64 {
+            layers[i] = (max_layer + 1u64).to_i64()
+        }
+        let li = layers[i].to_u64()
+        if li > max_layer { max_layer = li }
+    }
+
+    let num_layers = if n == 0u64 { 1u64 } else { max_layer + 1u64 }
+    let lcounts: Vec<u64> = Vec.filled(num_layers, 0u64)
+    let col_idx: Vec<u64> = []
+    for i in 0u64..n {
+        let li = layers[i].to_u64()
+        col_idx.push(lcounts[li])
+        lcounts[li] = lcounts[li] + 1u64
+    }
+    let max_cols: u64 = 1u64
+    for lc in lcounts { if lc > max_cols { max_cols = lc } }
+
+    let box_w: u64 = 196u64
+    let box_h: u64 = 48u64
+    let gap_x: u64 = 24u64
+    let gap_y: u64 = 40u64
+    let pad_x: u64 = 28u64
+    let pad_top: u64 = 48u64
+    let span_w = max_cols * box_w + (max_cols - 1u64) * gap_x
+    let svg_w = pad_x * 2u64 + (if span_w < 680u64 { 680u64 } else { span_w })
+    let svg_h = pad_top + num_layers * box_h + (if num_layers > 0u64 { num_layers - 1u64 } else { 0u64 }) * gap_y + 38u64
+
+    let bx: Vec<u64> = []
+    let by: Vec<u64> = []
+    for i in 0u64..n {
+        let li = layers[i].to_u64()
+        let ch = lcounts[li]
+        let uw = ch * box_w + (ch - 1u64) * gap_x
+        let x0 = (svg_w - uw) / 2u64
+        bx.push(x0 + col_idx[i] * (box_w + gap_x))
+        by.push(pad_top + li * (box_h + gap_y))
+    }
+
+    out.push_str("<svg xmlns=\"http://www.w3.org/2000/svg\" role=\"img\" aria-label=\"capability-authority graph\" viewBox=\"0 0 ${svg_w} ${svg_h}\" width=\"${svg_w}\" height=\"${svg_h}\" style=\"background:#0d1117;border:1px solid #30363d;border-radius:8px\">")
+    out.push_str("<defs>")
+    out.push_str("<marker id=\"cgArrS\" markerWidth=\"7\" markerHeight=\"5\" refX=\"6\" refY=\"2.5\" orient=\"auto\"><path d=\"M0,0 L7,2.5 L0,5 z\" fill=\"#6e7681\"/></marker>")
+    out.push_str("<marker id=\"cgArrR\" markerWidth=\"8\" markerHeight=\"6\" refX=\"7\" refY=\"3\" orient=\"auto\"><path d=\"M0,0 L8,3 L0,6 z\" fill=\"#f85149\"/></marker>")
+    out.push_str("</defs>")
+    out.push_str("<text x=\"18\" y=\"25\" fill=\"#e6edf3\" font-family=\"ui-monospace,monospace\" font-size=\"12\" font-weight=\"700\">Capability-Authority Graph: ${html_escape(r.root_name)} | nodes=${n}/${total_n} | cycles=${r.has_cycles}</text>")
+
+    if n == 0u64 {
+        out.push_str("<text x=\"18\" y=\"68\" fill=\"#8b949e\" font-family=\"ui-monospace,monospace\" font-size=\"11\">No package nodes discovered.</text></svg>")
+        return
+    }
+
+    // Draw dependency edges (highlight escalations to FFI / unsafe / Net / Process in crimson).
+    for u in 0u64..n {
+        for dn in r.nodes[u].deps {
+            match id_map.get_cloned_str(dn) {
+                .Some(v) => {
+                    if v == u { continue }
+                    let nd_v = r.nodes[v]
+                    let is_esc = nd_v.allow_ffi || nd_v.has_ffi || nd_v.uses_unsafe || (nd_v.effective_caps & (CAP_NET | CAP_PROCESS)) != 0u16
+                    let col = if is_esc { "#f85149" } else { "#6e7681" }
+                    let mk = if is_esc { "cgArrR" } else { "cgArrS" }
+                    let sw = if is_esc { "1.8" } else { "1.2" }
+                    if layers[u] == layers[v] {
+                        let cs = col_idx[u]
+                        let cd = col_idx[v]
+                        if cd == cs + 1u64 {
+                            out.push_str("<path data-edge=\"dep\" d=\"M${bx[u] + box_w},${by[u] + box_h / 2u64} L${bx[v]},${by[v] + box_h / 2u64}\" fill=\"none\" stroke=\"$col\" stroke-width=\"$sw\" marker-end=\"url(#$mk)\"/>")
+                        } else if cs == cd + 1u64 {
+                            out.push_str("<path data-edge=\"dep\" d=\"M${bx[u]},${by[u] + box_h / 2u64} L${bx[v] + box_w},${by[v] + box_h / 2u64}\" fill=\"none\" stroke=\"$col\" stroke-width=\"$sw\" marker-end=\"url(#$mk)\"/>")
+                        } else {
+                            let sy = by[u] + box_h
+                            out.push_str("<path data-edge=\"dep\" d=\"M${bx[u] + box_w / 2u64},${sy} C${bx[u] + box_w / 2u64},${sy + 18u64} ${bx[v] + box_w / 2u64},${sy + 18u64} ${bx[v] + box_w / 2u64},${sy}\" fill=\"none\" stroke=\"$col\" stroke-width=\"$sw\" marker-end=\"url(#$mk)\"/>")
+                        }
+                    } else {
+                        let x1 = bx[u] + box_w / 2u64
+                        let y1 = by[u] + box_h
+                        let x2 = bx[v] + box_w / 2u64
+                        let y2 = by[v]
+                        let my = (y1 + y2) / 2u64
+                        out.push_str("<path data-edge=\"dep\" d=\"M$x1,$y1 C$x1,$my $x2,$my $x2,$y2\" fill=\"none\" stroke=\"$col\" stroke-width=\"$sw\" marker-end=\"url(#$mk)\"/>")
+                    }
+                }
+                .None => {}
+            }
+        }
+    }
+
+    for i in 0u64..n {
+        let nd = r.nodes[i]
+        let x = bx[i]
+        let y = by[i]
+        let is_danger = nd.allow_ffi || nd.has_ffi || nd.uses_unsafe
+        let is_warn = nd.uses_unaudited_tls || nd.uses_unaudited_crypto || nd.unpinned
+        let is_zero = nd.effective_caps == 0u16 && !is_danger && !is_warn
+        let border = if is_danger { "#f85149" } else if is_warn { "#d29922" } else if is_zero { "#3fb950" } else { "#58a6ff" }
+        let fill = if is_danger { "#2d1418" } else if is_warn { "#2b2110" } else if is_zero { "#10261a" } else { "#161b22" }
+        let tier_attr = if is_danger { "danger" } else if is_warn { "warn" } else if is_zero { "zero" } else { "bounded" }
+        let caps_s = if nd.effective_caps == 0u16 { "caps: []" } else { cap_summary(nd.effective_caps) }
+        out.push_str("<g data-cap-tier=\"$tier_attr\"><title>${html_escape(nd.name)} (${html_escape(nd.kind)}) | caps=${html_escape(caps_s)} | flags=${html_escape(node_flags_str(nd))}</title>")
+        out.push_str("<rect x=\"$x\" y=\"$y\" width=\"$box_w\" height=\"$box_h\" rx=\"6\" fill=\"$fill\" stroke=\"$border\" stroke-width=\"1.5\"/>")
+        out.push_str("<text x=\"${x + 9u64}\" y=\"${y + 18u64}\" fill=\"#e6edf3\" font-family=\"ui-monospace,monospace\" font-size=\"10.5\" font-weight=\"700\">${html_escape(cg_trunc(nd.name, 19u64))}</text>")
+        out.push_str("<text x=\"${x + 9u64}\" y=\"${y + 35u64}\" fill=\"#8b949e\" font-family=\"ui-monospace,monospace\" font-size=\"9.5\">${html_escape(cg_trunc(caps_s, 26u64))}</text>")
+        let px = x + box_w - 46u64
+        if is_danger {
+            let plbl = if nd.uses_unsafe { "UNSAFE" } else { "FFI" }
+            out.push_str("<rect x=\"$px\" y=\"${y + 6u64}\" width=\"40\" height=\"13\" rx=\"3\" fill=\"#f85149\"/>")
+            out.push_str("<text x=\"${px + 20u64}\" y=\"${y + 15u64}\" text-anchor=\"middle\" fill=\"#0d1117\" font-family=\"ui-monospace,monospace\" font-size=\"7.5\" font-weight=\"700\">$plbl</text>")
+        } else if is_zero {
+            out.push_str("<rect x=\"$px\" y=\"${y + 6u64}\" width=\"40\" height=\"13\" rx=\"3\" fill=\"#3fb950\"/>")
+            out.push_str("<text x=\"${px + 20u64}\" y=\"${y + 15u64}\" text-anchor=\"middle\" fill=\"#0d1117\" font-family=\"ui-monospace,monospace\" font-size=\"7.5\" font-weight=\"700\">0-CAP</text>")
+        }
+        out.push_str("</g>")
+    }
+    let ly = svg_h - 12u64
+    out.push_str("<text x=\"18\" y=\"$ly\" fill=\"#8b949e\" font-family=\"ui-monospace,monospace\" font-size=\"10\">Legend: <tspan fill=\"#3fb950\">0-CAP</tspan> · <tspan fill=\"#58a6ff\">bounded caps</tspan> · <tspan fill=\"#d29922\">unaudited/unpinned</tspan> · <tspan fill=\"#f85149\">FFI/UNSAFE escalation</tspan></text></svg>")
+}
+
+pub fn emit_capgraph_svg(r: ScanReport) -> str {
+    let out = std.bytes.Bytes.with_capacity(4096u64)
+    emit_capgraph_svg_into(mut out, r)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
 fn node_flags_str(n: EffectiveNode) -> str {
     let flags: Vec<str> = []
     if n.allow_ffi { flags.push("allow_ffi") }
@@ -130,6 +308,10 @@ pub fn emit_html(r: ScanReport) -> str {
     push_html_svg_bar(mut out, "recommended", rec_bits, 10u64, 54u64, "#79c0ff")
     push_html_svg_bar(mut out, "over-priv", over_bits, 10u64, 78u64, "#d29922")
     out.push_str("</svg></div></div>")
+
+    out.push_str("<div class=\"panel\" style=\"overflow-x:auto\"><h2>Capability-Authority &amp; FFI Escalation Graph (SVG)</h2>")
+    emit_capgraph_svg_into(mut out, r)
+    out.push_str("</div>")
 
     // Findings table
     out.push_str("<div class=\"panel\"><h2>Findings (${r.findings.len()})</h2>")
