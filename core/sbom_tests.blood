@@ -1469,7 +1469,7 @@ test "v1.5.0 emit_html produces zero-script CSP SVG dossier with full XSS escapi
     assert doc.contains("&lt;img src=x onerror=alert(2)&gt;")
     assert doc.contains("tls.awslc: true")
     assert doc.contains("src/&lt;b&gt;a&lt;/b&gt;.blood:7")
-    assert doc.contains("blood-sbom 1.10.0 Supply-Chain")
+    assert doc.contains("blood-sbom 1.11.0 Supply-Chain")
 }
 
 
@@ -1830,4 +1830,25 @@ test "v1.10.0 emit_diff_sarif and emit_diff_junit escape XSS and count failures"
     }
     let jc = emit_diff_junit(clean_d)
     assert jc.contains("tests=\"1\" failures=\"0\"") && jc.contains("name=\"DIFF-CLEAN\"")
+}
+
+test "v1.11.0 emit_intoto_scan and emit_intoto_diff emit strict in-toto Statement v1" {
+    let diff = SnapshotDiff {
+        base_name: "a.json", head_name: "b.json",
+        added_deps: ["dep@1.0.0"], removed_deps: [], changed_versions: [],
+        widened_caps: ["core +Net"], narrowed_caps: [], new_ffi: [],
+        new_unaudited: [], new_binary_imports: [], new_high_findings: [],
+        net_new_caps_count: 1u64
+    }
+    let dit = emit_intoto_diff(diff)
+    assert dit.contains("\"_type\":\"https://in-toto.io/Statement/v1\"")
+    assert dit.contains("\"predicateType\":\"https://h4-labs.github.io/blood-sbom/predicates/sbom-diff/v1\"")
+    assert dit.contains("\"netNewCapsCount\":1") && dit.contains("\"core +Net\"")
+
+    let raw_pm = std.bytes.of_str("Package {\n    name: \"demo\"\n    version: \"0.1.0\"\n    caps: [.Fs]\n}\n")
+    let sit = scan_single_bytes(raw_pm.view_of(), "package.blood", "intoto")
+    assert sit.contains("\"_type\":\"https://in-toto.io/Statement/v1\"")
+    assert sit.contains("\"predicateType\":\"https://h4-labs.github.io/blood-sbom/predicates/sbom-scan/v1\"")
+    assert sit.contains("\"rootName\":\"demo\"")
+    assert sit.contains("\"name\":\"demo@0.1.0\"")
 }
