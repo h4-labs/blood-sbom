@@ -55,7 +55,7 @@ pub fn emit_cyclonedx(report: ScanReport, pretty: bool) -> str {
     out.push_str("{\"components\":[{")
     push_kv_str(mut out, "type", "application", false)
     push_kv_str(mut out, "name", "blood-sbom", true)
-    push_kv_str(mut out, "version", "0.6.0", true)
+    push_kv_str(mut out, "version", VERSION, true)
     out.push_str("}]}")
 
     push_kv_key(mut out, "component", true)

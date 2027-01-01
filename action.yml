@@ -13,9 +13,9 @@ inputs:
   version:
     description: "blood-sbom release tag to download (SHA-256 verified)"
     required: false
-    default: "v1.4.0"
+    default: "v1.5.0"
   format:
-    description: "Output format: cdx|spdx|vex|sarif|json|md|mermaid|dot"
+    description: "Output format: cdx|spdx|vex|sarif|json|md|mermaid|dot|html"
     required: false
     default: "cdx"
   output:

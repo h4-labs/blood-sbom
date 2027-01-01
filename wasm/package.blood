@@ -1,6 +1,6 @@
 Package {
     name: "blood_sbom_wasm"
-    version: "1.4.0"
+    version: "1.5.0"
     deps: [
         Dep { name: "blood_sbom_core", source: .Path { path: "../core" }, caps: [] }
     ]

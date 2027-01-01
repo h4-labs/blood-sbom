@@ -1,0 +1,266 @@
+// Standalone zero-script SVG HTML supply-chain, CBOM, reachability & capability dossier emitter (caps: []).
+// Strict CSP (default-src 'none'; style-src 'unsafe-inline';) with full HTML escaping on all untrusted fields.
+
+pub fn html_escape(s: str) -> str {
+    let b = std.bytes.of_str(s)
+    let out = std.bytes.Bytes.with_capacity(b.len() + 16u64)
+    for i in 0u64..b.len() {
+        let ch = b[i]
+        match ch {
+            38u8 => out.push_str("&amp;")
+            60u8 => out.push_str("&lt;")
+            62u8 => out.push_str("&gt;")
+            34u8 => out.push_str("&quot;")
+            39u8 => out.push_str("&#39;")
+            9u8 => out.push_byte(ch)
+            10u8 => out.push_byte(ch)
+            13u8 => out.push_byte(ch)
+            _ => {
+                if ch < 32u8 {
+                    out.push_byte(32u8)
+                } else {
+                    out.push_byte(ch)
+                }
+            }
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+fn push_html_svg_bar(mut out: std.bytes.Bytes, label: str, count: u64, max_c: u64, y: u64, color: str) {
+    let bar_w: u64 = if max_c > 0u64 && count > 0u64 {
+        let scaled = (count * 360u64) / max_c
+        if scaled < 4u64 { 4u64 } else { scaled }
+    } else {
+        0u64
+    }
+    out.push_str("<text x=\"0\" y=\"${y + 13u64}\" fill=\"#c9d1d9\" font-size=\"12\" font-family=\"ui-monospace,monospace\">${html_escape(label)}</text>")
+    out.push_str("<rect x=\"128\" y=\"${y}\" width=\"360\" height=\"16\" rx=\"3\" fill=\"#21262d\"/>")
+    if bar_w > 0u64 {
+        out.push_str("<rect x=\"128\" y=\"${y}\" width=\"${bar_w}\" height=\"16\" rx=\"3\" fill=\"${color}\"/>")
+    }
+    out.push_str("<text x=\"500\" y=\"${y + 13u64}\" fill=\"#8b949e\" font-size=\"12\" font-family=\"ui-monospace,monospace\">${count}</text>")
+}
+
+fn node_flags_str(n: EffectiveNode) -> str {
+    let flags: Vec<str> = []
+    if n.allow_ffi { flags.push("allow_ffi") }
+    if n.has_ffi { flags.push("ffi") }
+    if n.uses_unsafe { flags.push("unsafe") }
+    if n.uses_unaudited_tls { flags.push("unaudited-tls") }
+    if n.uses_unaudited_crypto { flags.push("unaudited-crypto") }
+    if n.unpinned { flags.push("unpinned") }
+    if n.test_only { flags.push("test-only") }
+    if flags.len() == 0u64 { return "clean" }
+    std.text.join(flags, ", ")
+}
+
+fn short_sha12(sha: str) -> str {
+    if sha.len() == 0u64 { return "-" }
+    if sha.len() > 12u64 { sha[0..12].clone() } else { sha.clone() }
+}
+
+pub fn emit_html(r: ScanReport) -> str {
+    let cap_rows: u64 = 64u64
+    let c_crit: u64 = 0u64
+    let c_high: u64 = 0u64
+    let c_med: u64 = 0u64
+    let c_low: u64 = 0u64
+    let c_info: u64 = 0u64
+    for f in r.findings {
+        match f.severity {
+            .Critical => c_crit += 1u64
+            .High => c_high += 1u64
+            .Medium => c_med += 1u64
+            .Low => c_low += 1u64
+            .Info => c_info += 1u64
+        }
+    }
+    let max_c = c_crit
+    if c_high > max_c { max_c = c_high }
+    if c_med > max_c { max_c = c_med }
+    if c_low > max_c { max_c = c_low }
+    if c_info > max_c { max_c = c_info }
+
+    let decl_bits = popcount_caps(r.total_effective_caps)
+    let obs_bits = popcount_caps(r.observed_caps)
+    let rec_bits = popcount_caps(r.recommended_caps)
+    let over_bits = popcount_caps(overprivileged_caps(r.total_effective_caps, r.observed_caps))
+
+    let tls_be = if r.tls_disabled_explicit { "disabled" }
+        else if r.tls_awslc_explicit { "awslc (unaudited)" }
+        else if r.tls_openssl_explicit { "openssl (removed in 0.0.28)" }
+        else { "default" }
+    let tc = if r.toolchain.len() > 0u64 { r.toolchain.clone() } else { "unpinned" }
+
+    let out = std.bytes.Bytes.with_capacity(12288u64)
+    out.push_str("<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\">")
+    out.push_str("<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">")
+    out.push_str("<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline';\">")
+    out.push_str("<title>blood-sbom ${html_escape(VERSION)} - ${html_escape(r.root_name)}</title>")
+    out.push_str("<style>body{margin:0;padding:24px;background:#0d1117;color:#e6edf3;font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}h1,h2{margin:0 0 12px;font-weight:700}h1{font-size:18px}h2{font-size:14px;margin-top:22px;color:#58a6ff}.meta{color:#8b949e;margin-bottom:16px}.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin:14px 0 20px}.kpi{background:#161b22;border:1px solid #30363d;border-radius:8px;padding:10px 12px}.lbl{font-size:11px;color:#8b949e}.val{font-size:18px;font-weight:700;word-break:break-word}.val.sm{font-size:13px}.charts{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:14px;margin-bottom:16px}.panel{background:#161b22;border:1px solid #30363d;border-radius:8px;padding:14px;margin-bottom:16px}table{width:100%;border-collapse:collapse;font-size:12px;background:#161b22;border:1px solid #30363d}th,td{padding:6px 8px;border-bottom:1px solid #30363d;text-align:left;vertical-align:top;word-break:break-word}th{color:#8b949e;background:#1c2128}.sev{padding:1px 6px;border-radius:4px;font-size:11px;font-weight:700;text-transform:uppercase}.critical{background:#490202;color:#ff7b72}.high{background:#4a2600;color:#f0883e}.medium{background:#3b2f00;color:#d29922}.low,.info{background:#1f2937;color:#58a6ff}.note{color:#8b949e;font-size:11px;margin-top:6px}footer{margin-top:24px;color:#8b949e;font-size:11px;border-top:1px solid #30363d;padding-top:10px}</style></head><body>")
+    out.push_str("<h1>blood-sbom ${html_escape(VERSION)} Supply-Chain &amp; CBOM Dossier</h1>")
+    out.push_str("<div class=\"meta\">Root: ${html_escape(r.root_name)}@${html_escape(r.root_version)} | Toolchain: ${html_escape(tc)} | TLS Backend: ${html_escape(tls_be)} | Files: ${r.files_scanned} | Size: ${r.bytes_scanned} B | Cycles: ${r.has_cycles}</div>")
+
+    out.push_str("<div class=\"kpis\">")
+    out.push_str("<div class=\"kpi\"><div class=\"lbl\">Packages</div><div class=\"val\">${r.nodes.len()}</div></div>")
+    out.push_str("<div class=\"kpi\"><div class=\"lbl\">Declared Caps</div><div class=\"val sm\">${html_escape(cap_summary(r.total_effective_caps))}</div></div>")
+    out.push_str("<div class=\"kpi\"><div class=\"lbl\">Observed Caps</div><div class=\"val sm\">${html_escape(cap_summary(r.observed_caps))}</div></div>")
+    out.push_str("<div class=\"kpi\"><div class=\"lbl\">Findings</div><div class=\"val\">${r.findings.len()}</div></div>")
+    out.push_str("<div class=\"kpi\"><div class=\"lbl\">Binaries</div><div class=\"val\">${r.binaries.len()}</div></div>")
+    out.push_str("<div class=\"kpi\"><div class=\"lbl\">Archives</div><div class=\"val\">${r.archives.len()}</div></div>")
+    out.push_str("<div class=\"kpi\"><div class=\"lbl\">Reachable Sinks</div><div class=\"val\">${r.reachability.reachable_sink_count}</div></div>")
+    out.push_str("<div class=\"kpi\"><div class=\"lbl\">Unreachable Sinks</div><div class=\"val\">${r.reachability.unreachable_sink_count}</div></div>")
+    out.push_str("</div>")
+
+    out.push_str("<div class=\"charts\">")
+    out.push_str("<div class=\"panel\"><h2>Finding Severity Breakdown</h2>")
+    out.push_str("<svg viewBox=\"0 0 560 132\" width=\"100%\" height=\"132\" role=\"img\" aria-label=\"Finding severity counts\">")
+    push_html_svg_bar(mut out, "critical", c_crit, max_c, 6u64, "#ff7b72")
+    push_html_svg_bar(mut out, "high", c_high, max_c, 30u64, "#f0883e")
+    push_html_svg_bar(mut out, "medium", c_med, max_c, 54u64, "#d29922")
+    push_html_svg_bar(mut out, "low", c_low, max_c, 78u64, "#58a6ff")
+    push_html_svg_bar(mut out, "info", c_info, max_c, 102u64, "#8b949e")
+    out.push_str("</svg></div>")
+
+    out.push_str("<div class=\"panel\"><h2>Capability Budget (out of 10 Host Caps)</h2>")
+    out.push_str("<svg viewBox=\"0 0 560 108\" width=\"100%\" height=\"108\" role=\"img\" aria-label=\"Capability counts\">")
+    push_html_svg_bar(mut out, "declared", decl_bits, 10u64, 6u64, "#58a6ff")
+    push_html_svg_bar(mut out, "observed", obs_bits, 10u64, 30u64, "#3fb950")
+    push_html_svg_bar(mut out, "recommended", rec_bits, 10u64, 54u64, "#79c0ff")
+    push_html_svg_bar(mut out, "over-priv", over_bits, 10u64, 78u64, "#d29922")
+    out.push_str("</svg></div></div>")
+
+    // Findings table
+    out.push_str("<div class=\"panel\"><h2>Findings (${r.findings.len()})</h2>")
+    if r.findings.len() == 0u64 {
+        out.push_str("<div class=\"note\">No findings detected.</div>")
+    } else {
+        out.push_str("<table><thead><tr><th>Severity</th><th>Rule</th><th>Component</th><th>Location</th><th>Message</th></tr></thead><tbody>")
+        let n_f = if r.findings.len() < cap_rows { r.findings.len() } else { cap_rows }
+        for i in 0u64..n_f {
+            let f = r.findings[i]
+            let scls = severity_str(f.severity)
+            let loc = if f.file.len() > 0u64 { "${f.file}:${f.line}" } else { "-" }
+            out.push_str("<tr><td><span class=\"sev ${scls}\">${scls}</span></td><td>${html_escape(f.rule_id)}</td><td>${html_escape(f.component)}</td><td>${html_escape(loc)}</td><td>${html_escape(f.message)}</td></tr>")
+        }
+        out.push_str("</tbody></table>")
+        if r.findings.len() > cap_rows {
+            out.push_str("<div class=\"note\">Showing first ${cap_rows} of ${r.findings.len()} findings.</div>")
+        }
+    }
+    out.push_str("</div>")
+
+    // Per-package capability attribution
+    out.push_str("<div class=\"panel\"><h2>Package Capabilities (${r.pkg_audits.len()})</h2>")
+    if r.pkg_audits.len() == 0u64 {
+        out.push_str("<div class=\"note\">No per-package manifest capability audits recorded.</div>")
+    } else {
+        out.push_str("<table><thead><tr><th>Package</th><th>Manifest</th><th>Declared</th><th>Observed</th><th>Over-Privileged</th><th>Functions (pub)</th></tr></thead><tbody>")
+        let n_pa = if r.pkg_audits.len() < cap_rows { r.pkg_audits.len() } else { cap_rows }
+        for i in 0u64..n_pa {
+            let pa = r.pkg_audits[i]
+            let decl_s = if pa.caps_declared { cap_summary(pa.declared_caps) } else { "undeclared" }
+            let obs_s = cap_summary(pa.observed_caps)
+            let over_s = cap_summary(pa.overprivileged_caps)
+            out.push_str("<tr><td>${html_escape(pa.name)}</td><td>${html_escape(pa.manifest_path)}</td><td>${html_escape(decl_s)}</td><td>${html_escape(obs_s)}</td><td>${html_escape(over_s)}</td><td>${pa.fn_count} (${pa.pub_fn_count})</td></tr>")
+        }
+        out.push_str("</tbody></table>")
+        if r.pkg_audits.len() > cap_rows {
+            out.push_str("<div class=\"note\">Showing first ${cap_rows} of ${r.pkg_audits.len()} package audits.</div>")
+        }
+    }
+    out.push_str("</div>")
+
+    // Dependency graph nodes
+    out.push_str("<div class=\"panel\"><h2>Dependency &amp; Capability Nodes (${r.nodes.len()})</h2>")
+    if r.nodes.len() == 0u64 {
+        out.push_str("<div class=\"note\">No dependency nodes recorded.</div>")
+    } else {
+        out.push_str("<table><thead><tr><th>Name</th><th>Kind</th><th>Version</th><th>Declared</th><th>Effective</th><th>Flags</th></tr></thead><tbody>")
+        let n_nd = if r.nodes.len() < cap_rows { r.nodes.len() } else { cap_rows }
+        for i in 0u64..n_nd {
+            let nd = r.nodes[i]
+            let d_s = if nd.declared_caps_known { cap_summary(nd.declared_caps) } else { "undeclared" }
+            let e_s = cap_summary(nd.effective_caps)
+            out.push_str("<tr><td>${html_escape(nd.name)}</td><td>${html_escape(nd.kind)}</td><td>${html_escape(nd.version)}</td><td>${html_escape(d_s)}</td><td>${html_escape(e_s)}</td><td>${html_escape(node_flags_str(nd))}</td></tr>")
+        }
+        out.push_str("</tbody></table>")
+        if r.nodes.len() > cap_rows {
+            out.push_str("<div class=\"note\">Showing first ${cap_rows} of ${r.nodes.len()} nodes.</div>")
+        }
+    }
+    out.push_str("</div>")
+
+    // Binaries table
+    out.push_str("<div class=\"panel\"><h2>Binaries (${r.binaries.len()})</h2>")
+    if r.binaries.len() == 0u64 {
+        out.push_str("<div class=\"note\">No binaries scanned.</div>")
+    } else {
+        out.push_str("<table><thead><tr><th>Path</th><th>Format / Arch</th><th>Hardening</th><th>Imports / Exports</th><th>Risk Symbols</th><th>SHA-256</th></tr></thead><tbody>")
+        let n_b = if r.binaries.len() < cap_rows { r.binaries.len() } else { cap_rows }
+        for i in 0u64..n_b {
+            let bi = r.binaries[i]
+            let hard = "PIE:${bi.is_pie} NX:${bi.has_nx} ASLR:${bi.has_aslr} RWX:${bi.has_rwx} sig:${bi.is_signed}"
+            let ie = if bi.format == "wasm32" {
+                "${bi.imports.len()} imp / ${bi.exports.len()} exp (host:${bi.wasm_import_count})"
+            } else {
+                "${bi.imports.len()} imp / ${bi.exports.len()} exp"
+            }
+            let rsyms = if bi.risk_symbols.len() > 0u64 { std.text.join(bi.risk_symbols, ", ") } else { "none" }
+            out.push_str("<tr><td>${html_escape(bi.path)}</td><td>${html_escape(bi.format)} / ${html_escape(bi.arch)}</td><td>${html_escape(hard)}</td><td>${html_escape(ie)}</td><td>${html_escape(rsyms)}</td><td>${html_escape(short_sha12(bi.sha256))}</td></tr>")
+        }
+        out.push_str("</tbody></table>")
+        if r.binaries.len() > cap_rows {
+            out.push_str("<div class=\"note\">Showing first ${cap_rows} of ${r.binaries.len()} binaries.</div>")
+        }
+    }
+    out.push_str("</div>")
+
+    // CBOM & unaudited crypto/TLS hits
+    out.push_str("<div class=\"panel\"><h2>CBOM &amp; Cryptographic Exposure</h2>")
+    out.push_str("<div class=\"meta\">tls.Disabled: ${r.tls_disabled_explicit} | tls.awslc: ${r.tls_awslc_explicit} | crypto.awslc: ${r.crypto_awslc_explicit} | tls.openssl: ${r.tls_openssl_explicit} | crypto.openssl: ${r.crypto_openssl_explicit}</div>")
+    let cbom_hits: Vec<UnauditedHit> = []
+    for h in r.unaudited_hits {
+        if h.category == "unaudited_crypto" || h.category == "unaudited_tls" {
+            cbom_hits.push(h.clone())
+        }
+    }
+    if cbom_hits.len() == 0u64 {
+        out.push_str("<div class=\"note\">No unaudited source crypto/TLS references recorded.</div>")
+    } else {
+        out.push_str("<table><thead><tr><th>Category</th><th>Module</th><th>Location</th><th>Detail</th></tr></thead><tbody>")
+        let n_cb = if cbom_hits.len() < cap_rows { cbom_hits.len() } else { cap_rows }
+        for i in 0u64..n_cb {
+            let h = cbom_hits[i]
+            out.push_str("<tr><td>${html_escape(h.category)}</td><td>${html_escape(h.module_name)}</td><td>${html_escape(h.file)}:${h.line}</td><td>${html_escape(h.detail)}</td></tr>")
+        }
+        out.push_str("</tbody></table>")
+        if cbom_hits.len() > cap_rows {
+            out.push_str("<div class=\"note\">Showing first ${cap_rows} of ${cbom_hits.len()} crypto/TLS references.</div>")
+        }
+    }
+    out.push_str("</div>")
+
+    // Reachability witness chains
+    out.push_str("<div class=\"panel\"><h2>Call-Graph Reachability (${r.reachability.paths.len()} paths; ${r.reachability.functions_indexed} fns, ${r.reachability.entrypoints} entrypoints)</h2>")
+    if r.reachability.paths.len() == 0u64 {
+        out.push_str("<div class=\"note\">No reachable sensitive sinks detected.</div>")
+    } else {
+        out.push_str("<table><thead><tr><th>Entrypoint</th><th>Category</th><th>Sink</th><th>Shortest Chain</th></tr></thead><tbody>")
+        let n_rp = if r.reachability.paths.len() < cap_rows { r.reachability.paths.len() } else { cap_rows }
+        for i in 0u64..n_rp {
+            let rp = r.reachability.paths[i]
+            let chain_s = std.text.join(rp.chain, " -> ")
+            out.push_str("<tr><td>${html_escape(rp.entry_fn)} (${html_escape(rp.entry_file)}:${rp.entry_line})</td><td>${html_escape(rp.category)}</td><td>${html_escape(rp.sink)}</td><td>${html_escape(chain_s)}</td></tr>")
+        }
+        out.push_str("</tbody></table>")
+        if r.reachability.paths.len() > cap_rows {
+            out.push_str("<div class=\"note\">Showing first ${cap_rows} of ${r.reachability.paths.len()} reachability paths.</div>")
+        }
+    }
+    out.push_str("</div>")
+
+    out.push_str("<footer>Generated offline by blood-sbom ${html_escape(VERSION)} (zero-script static SVG HTML; Blood pre-alpha std.crypto is not independently audited).</footer></body></html>\n")
+    std.text.from_utf8_lossy(out.view_of())
+}
