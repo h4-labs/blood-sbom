@@ -503,6 +503,7 @@ fn parse_link_record(toks: [Tok], brace_pos: u64, default_target: str) -> (Vec<s
     let libs: Vec<str> = []
     let c_srcs: Vec<str> = []
     let fws: Vec<str> = []
+    let exps: Vec<str> = []
     let i: u64 = brace_pos + 1u64
     while (i < end && i < toks.len()) {
         if toks[i].kind == .RBrace { break }
@@ -538,6 +539,12 @@ fn parse_link_record(toks: [Tok], brace_pos: u64, default_target: str) -> (Vec<s
                 i = nxt
                 continue
             }
+            if f == "exports" && vp < end && toks[vp].kind == .LBracket {
+                let (xs, nxt) = parse_str_array(toks, vp)
+                for x in xs { exps.push(x.clone()) }
+                i = nxt
+                continue
+            }
             if vp < end && toks[vp].kind == .LBracket { i = skip_balanced(toks, vp, .LBracket, .RBracket); continue }
             if vp < end && toks[vp].kind == .LBrace { i = skip_balanced(toks, vp, .LBrace, .RBrace); continue }
             i = vp + 1u64
@@ -549,6 +556,7 @@ fn parse_link_record(toks: [Tok], brace_pos: u64, default_target: str) -> (Vec<s
     for cs in c_srcs { if entries.len() < 64u64 { entries.push("$ttag:c=$cs") } }
     for lb in libs { if entries.len() < 64u64 { entries.push("$ttag:lib=$lb") } }
     for fw in fws { if entries.len() < 64u64 { entries.push("$ttag:fw=$fw") } }
+    for ex in exps { if entries.len() < 64u64 { entries.push("$ttag:export=$ex") } }
     (entries, archives, end)
 }
 
