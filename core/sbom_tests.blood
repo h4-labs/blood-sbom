@@ -761,9 +761,9 @@ test "CycloneDX 1.6 ingest and cross-SBOM diff" {
     assert d.net_new_caps_count == 2u64
 }
 
-test "rules catalog contains 39 unique rules and matches SARIF" {
+test "rules catalog contains 45 unique rules and matches SARIF" {
     let docs = all_rule_docs()
-    assert docs.len() == 43u64
+    assert docs.len() == 45u64
     for i in 0..docs.len() {
         for j in (i + 1u64)..docs.len() {
             assert docs[i].id != docs[j].id
@@ -1019,7 +1019,7 @@ test "CycloneDX 1.6 CBOM includes native OpenSSL binary symbols" {
 
 test "rule tags, CWE taxonomy, and SARIF properties.tags" {
     let docs = all_rule_docs()
-    assert docs.len() == 43u64
+    assert docs.len() == 45u64
     for d in docs {
         assert d.tags.len() >= 2u64
     }
@@ -1356,4 +1356,70 @@ test "v1.3.0 Mach-O upward/lazy dylib and unsafe LC_RPATH emit warnings" {
     assert saw_up && saw_lazy && saw_rp
     assert explain_rule("BSBOM-BIN-010").is_some()
     assert explain_rule("BSBOM-BIN-011").is_some()
+}
+
+test "v1.4.0 PE writable/non-exec EP and ELF unsafe PT_INTERP emit BSBOM-BIN-012 and 013" {
+    // PE32+ with AddressOfEntryPoint = 0x1010 inside RWX/writable ".data" (0x1000..0x2000)
+    let pe = std.bytes.Bytes.new()
+    for _ in 0u64..0x200u64 { pe.push_byte(0u8) }
+    pe.set(0u64, 0x4du8); pe.set(1u64, 0x5au8)
+    pe.put_u32_le(0x3cu64, 0x40u32)
+    pe.set(0x40u64, 0x50u8); pe.set(0x41u64, 0x45u8)
+    pe.put_u16_le(0x44u64, 0x8664u16)
+    pe.put_u16_le(0x46u64, 1u16) // 1 section
+    pe.put_u16_le(0x54u64, 0xf0u16) // opt_sz = 240
+    pe.put_u16_le(0x58u64, 0x20bu16) // PE32+
+    pe.put_u32_le(0x68u64, 0x1010u32) // AddressOfEntryPoint = opt_off(0x58) + 0x10
+    pe.put_u16_le(0x9eu64, 0x0140u16) // DYNAMIC_BASE | NX_COMPAT
+    // Section 0 at 0x148: ".data" VSize=0x1000 VA=0x1000 RawSize=0x1000 Chars=0xc0000040 (RW non-exec)
+    let sname = ".data"
+    for i in 0..sname.len() { pe.set(0x148u64 + i, sname.byte(i)) }
+    pe.put_u32_le(0x150u64, 0x1000u32)
+    pe.put_u32_le(0x154u64, 0x1000u32)
+    pe.put_u32_le(0x158u64, 0x1000u32)
+    pe.put_u32_le(0x16cu64, 0xc0000040u32)
+    let pbi = inspect_binary(pe.view_of(), "badep.exe")
+    let saw_ep = for w in pbi.warnings { if w.contains("AddressOfEntryPoint falls in writable or non-executable section") { break true } } else { false }
+    assert saw_ep
+
+    // Clean PE32+ with EP inside RX-only ".text" (0x60000020) must not emit BSBOM-BIN-012 warning
+    pe.put_u32_le(0x16cu64, 0x60000020u32)
+    let pbi_ok = inspect_binary(pe.view_of(), "goodep.exe")
+    let saw_ep_ok = for w in pbi_ok.warnings { if w.contains("AddressOfEntryPoint falls in writable or non-executable section") { break true } } else { false }
+    assert !saw_ep_ok
+
+    // ELF64 with PT_INTERP = "/tmp/ld.so"
+    let elf = std.bytes.Bytes.new()
+    for _ in 0u64..0x120u64 { elf.push_byte(0u8) }
+    elf.set(0u64, 0x7fu8); elf.set(1u64, 0x45u8); elf.set(2u64, 0x4cu8); elf.set(3u64, 0x46u8)
+    elf.set(4u64, 2u8); elf.set(5u64, 1u8)
+    elf.put_u16_le(16u64, 3u16); elf.put_u16_le(18u64, 62u16)
+    elf.put_u64_le(32u64, 0x40u64)
+    elf.put_u16_le(54u64, 56u16); elf.put_u16_le(56u64, 1u16)
+    elf.put_u32_le(0x40u64, 3u32) // PT_INTERP
+    elf.put_u64_le(0x48u64, 0xc0u64)
+    let bad_i = "/tmp/ld.so"
+    for i in 0..bad_i.len() { elf.set(0xc0u64 + i, bad_i.byte(i)) }
+    let ebi = inspect_binary(elf.view_of(), "badinterp.elf")
+    let saw_i = for w in ebi.warnings { if w.contains("ELF PT_INTERP references unsafe or non-standard dynamic loader") { break true } } else { false }
+    assert saw_i
+
+    // Clean ELF64 with standard /lib64/ld-linux-x86-64.so.2 must not warn
+    let ok_i = "/lib64/ld-linux-x86-64.so.2"
+    for i in 0u64..40u64 { elf.set(0xc0u64 + i, 0u8) }
+    for i in 0..ok_i.len() { elf.set(0xc0u64 + i, ok_i.byte(i)) }
+    let ebi_ok = inspect_binary(elf.view_of(), "goodinterp.elf")
+    let saw_i_ok = for w in ebi_ok.warnings { if w.contains("ELF PT_INTERP references unsafe or non-standard dynamic loader") { break true } } else { false }
+    assert !saw_i_ok
+
+    // Verify analyze_bundle maps both warnings to BSBOM-BIN-012 / BSBOM-BIN-013
+    let bun = empty_bundle("bin140")
+    bun.binaries.push(pbi)
+    bun.binaries.push(ebi)
+    let rep = analyze_bundle(bun)
+    let h12 = for f in rep.findings { if f.rule_id == "BSBOM-BIN-012" { break true } } else { false }
+    let h13 = for f in rep.findings { if f.rule_id == "BSBOM-BIN-013" { break true } } else { false }
+    assert h12 && h13
+    assert explain_rule("BSBOM-BIN-012").is_some()
+    assert explain_rule("BSBOM-BIN-013").is_some()
 }

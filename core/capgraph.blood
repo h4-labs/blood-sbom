@@ -631,6 +631,26 @@ pub fn analyze_bundle(bundle: ScanBundle) -> ScanReport {
                     line: 1u64
                     evidence: bi.sha256.clone()
                 })
+            } else if w.contains("AddressOfEntryPoint falls in writable or non-executable section") {
+                findings.push(Finding {
+                    rule_id: "BSBOM-BIN-012"
+                    severity: .High
+                    message: w.clone()
+                    component: bi.path.clone()
+                    file: bi.path.clone()
+                    line: 1u64
+                    evidence: bi.sha256.clone()
+                })
+            } else if w.contains("ELF PT_INTERP references unsafe or non-standard dynamic loader") {
+                findings.push(Finding {
+                    rule_id: "BSBOM-BIN-013"
+                    severity: .High
+                    message: w.clone()
+                    component: bi.path.clone()
+                    file: bi.path.clone()
+                    line: 1u64
+                    evidence: bi.sha256.clone()
+                })
             }
         }
         for rs in bi.risk_symbols {
