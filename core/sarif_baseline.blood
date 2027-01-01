@@ -12,12 +12,12 @@ pub fn finding_fingerprint(f: Finding) -> str {
 }
 
 /// Extracts `blood-sbom/v1` partialFingerprints (or fallback ruleId|uri) from a SARIF 2.1.0 file.
-pub fn parse_sarif_fingerprints(src: str) -> Result<Vec<str>, str> {
+pub fn parse_sarif_fingerprints(src: str) -> Result<Vec<str>, SbomError> {
     let bytes = std.bytes.of_str(src)
     let root = std.json.Cursor.new(bytes.view_of())
     let ver = json_str_or(root, "version", "")
     if ver != "2.1.0" {
-        return .Err("unsupported SARIF version: '$ver' (expected 2.1.0)")
+        return .Err(sbom_err(.Parse, "unsupported SARIF version: '$ver' (expected 2.1.0)"))
     }
     let fps: Vec<str> = []
     match json_opt_field(root, "runs") {
@@ -76,7 +76,7 @@ pub fn parse_sarif_fingerprints(src: str) -> Result<Vec<str>, str> {
                 }
             }
         }
-        .None => return .Err("SARIF missing runs array")
+        .None => return .Err(sbom_err(.Parse, "SARIF missing runs array"))
     }
     .Ok(fps)
 }

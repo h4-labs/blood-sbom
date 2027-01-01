@@ -4,7 +4,7 @@ pub const VERSION: str = "1.8.0"
 
 /// Renders a ScanReport in the requested format:
 /// "cdx" | "cyclonedx" | "spdx" | "vex" | "openvex" | "sarif" | "json" | "md" | "mermaid" | "dot" | "html"
-pub fn render_report(report: ScanReport, fmt: str, pretty: bool) -> Result<str, str> {
+pub fn render_report(report: ScanReport, fmt: str, pretty: bool) -> Result<str, SbomError> {
     match fmt {
         "cdx" => .Ok(emit_cyclonedx(report, pretty))
         "cyclonedx" => .Ok(emit_cyclonedx(report, pretty))
@@ -19,7 +19,7 @@ pub fn render_report(report: ScanReport, fmt: str, pretty: bool) -> Result<str, 
         "dot" => .Ok(emit_dot(report))
         "html" => .Ok(emit_html(report))
         "capgraph-svg" => .Ok(emit_capgraph_svg(report))
-        _ => .Err("unsupported format '$fmt' (expected cdx|spdx|vex|sarif|json|md|mermaid|dot|html|capgraph-svg)")
+        _ => .Err(sbom_err(.Format, "unsupported format '$fmt' (expected cdx|spdx|vex|sarif|json|md|mermaid|dot|html|capgraph-svg)"))
     }
 }
 
@@ -130,7 +130,7 @@ pub fn scan_single_bytes(bytes: [u8], filename: str, fmt: str) -> str {
         } else if filename.ends_with("thorn.lock") {
             match parse_thorn_lock(txt, filename) {
                 .Ok(tl) => bundle.thorn_locks.push(tl)
-                .Err(e) => bundle.parse_warnings.push(e)
+                .Err(e) => bundle.parse_warnings.push(e.message)
             }
         } else if filename.ends_with("workspace.blood") || txt.contains("Workspace {") {
             match parse_workspace_manifest(txt, filename) {
@@ -177,6 +177,6 @@ pub fn scan_single_bytes(bytes: [u8], filename: str, fmt: str) -> str {
     let report = analyze_bundle(bundle)
     match render_report(report, fmt, false) {
         .Ok(s) => s
-        .Err(e) => "{\"error\":\"$e\"}"
+        .Err(e) => "{\"error\":\"${e.message}\"}"
     }
 }

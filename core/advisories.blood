@@ -106,11 +106,11 @@ fn is_osv_object(c: std.json.Cursor) -> bool {
     }
 }
 
-pub fn parse_advisories_json(src: str) -> Result<Vec<Advisory>, str> {
+pub fn parse_advisories_json(src: str) -> Result<Vec<Advisory>, SbomError> {
     let out: Vec<Advisory> = []
     let bytes = std.bytes.of_str(src)
     let root = std.json.Cursor.new(bytes.view_of())
-    let kind = try { root.kind()? } catch { std.json.Bad { .. } => return .Err("invalid advisories JSON") }
+    let kind = try { root.kind()? } catch { std.json.Bad { .. } => return .Err(sbom_err(.Parse, "invalid advisories JSON")) }
 
     if kind == .Object {
         if is_osv_object(root) {
@@ -127,12 +127,12 @@ pub fn parse_advisories_json(src: str) -> Result<Vec<Advisory>, str> {
                 .None => {
                     match opt_field_safe(root, "vulns") {
                         .Some(c2) => c2
-                        .None => return .Err("advisories object missing advisories/vulns/affected field")
+                        .None => return .Err(sbom_err(.Parse, "advisories object missing advisories/vulns/affected field"))
                     }
                 }
             }
         }
-        _ => return .Err("expected JSON array or object for advisories")
+        _ => return .Err(sbom_err(.Parse, "expected JSON array or object for advisories"))
     }
 
     let cur = arr_cur

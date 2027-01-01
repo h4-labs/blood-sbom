@@ -149,12 +149,12 @@ fn thorn_pkg_name(key: str) -> str {
 }
 
 /// Parses a Thorn `thorn.lock` JSON v1 document using std.json.Cursor.
-pub fn parse_thorn_lock(src: str, lock_path: str) -> Result<ThornLock, str> {
+pub fn parse_thorn_lock(src: str, lock_path: str) -> Result<ThornLock, SbomError> {
     let bytes = std.bytes.of_str(src)
     let root = std.json.Cursor.new(bytes.view_of())
-    let ver = try { root.u64_or("version", 0u64)? } catch { _ => return .Err("invalid thorn.lock JSON") }
+    let ver = try { root.u64_or("version", 0u64)? } catch { _ => return .Err(sbom_err(.Parse, "invalid thorn.lock JSON")) }
     if ver == 0u64 {
-        return .Err("thorn.lock missing version field")
+        return .Err(sbom_err(.Parse, "thorn.lock missing version field"))
     }
     let packages: Vec<ThornPackage> = []
     let sources: Vec<ThornSource> = []

@@ -180,11 +180,11 @@ fn handle_tool_call(id_raw: str, params: std.json.Cursor) needs { std.sys.Fs, st
                 .Ok(raw_rep) => match apply_baseline_file(raw_rep, base) {
                     .Ok((base_rep, _)) => match render_report(filter_findings(base_rep, tag_f, min_s), fmt, false) {
                         .Ok(s) => mcp_tool_text(id_raw, s, false)
-                        .Err(e) => mcp_tool_text(id_raw, e, true)
+                        .Err(e) => mcp_tool_text(id_raw, e.message, true)
                     }
-                    .Err(e) => mcp_tool_text(id_raw, e, true)
+                    .Err(e) => mcp_tool_text(id_raw, e.message, true)
                 }
-                .Err(e) => mcp_tool_text(id_raw, e, true)
+                .Err(e) => mcp_tool_text(id_raw, e.message, true)
             }
         }
         "sbom_inspect_binary" => {
@@ -193,9 +193,9 @@ fn handle_tool_call(id_raw: str, params: std.json.Cursor) needs { std.sys.Fs, st
             match scan_target(path, "", false, 0u64) {
                 .Ok(rep) => match render_report(rep, "json", false) {
                     .Ok(s) => mcp_tool_text(id_raw, s, false)
-                    .Err(e) => mcp_tool_text(id_raw, e, true)
+                    .Err(e) => mcp_tool_text(id_raw, e.message, true)
                 }
-                .Err(e) => mcp_tool_text(id_raw, e, true)
+                .Err(e) => mcp_tool_text(id_raw, e.message, true)
             }
         }
         "sbom_least_privilege" => {
@@ -203,7 +203,7 @@ fn handle_tool_call(id_raw: str, params: std.json.Cursor) needs { std.sys.Fs, st
             if path.len() == 0u64 { mcp_tool_text(id_raw, "missing required argument: path", true); return }
             match scan_target(path, "", true, 2048u64) {
                 .Ok(rep) => mcp_tool_text(id_raw, format_least_privilege_json(rep), false)
-                .Err(e) => mcp_tool_text(id_raw, e, true)
+                .Err(e) => mcp_tool_text(id_raw, e.message, true)
             }
         }
         "sbom_check_advisories" => {
@@ -216,9 +216,9 @@ fn handle_tool_call(id_raw: str, params: std.json.Cursor) needs { std.sys.Fs, st
             match scan_target(path, adv, true, 2048u64) {
                 .Ok(rep) => match render_report(rep, "vex", false) {
                     .Ok(s) => mcp_tool_text(id_raw, s, false)
-                    .Err(e) => mcp_tool_text(id_raw, e, true)
+                    .Err(e) => mcp_tool_text(id_raw, e.message, true)
                 }
-                .Err(e) => mcp_tool_text(id_raw, e, true)
+                .Err(e) => mcp_tool_text(id_raw, e.message, true)
             }
         }
         "sbom_diff" => {
@@ -237,11 +237,11 @@ fn handle_tool_call(id_raw: str, params: std.json.Cursor) needs { std.sys.Fs, st
             }
             let base_rep = match parse_any_sbom_json(base_txt) {
                 .Ok(r) => r
-                .Err(e) => { mcp_tool_text(id_raw, "bad base SBOM: $e", true); return }
+                .Err(e) => { mcp_tool_text(id_raw, "bad base SBOM: ${e.message}", true); return }
             }
             let head_rep = match parse_any_sbom_json(head_txt) {
                 .Ok(r) => r
-                .Err(e) => { mcp_tool_text(id_raw, "bad head SBOM: $e", true); return }
+                .Err(e) => { mcp_tool_text(id_raw, "bad head SBOM: ${e.message}", true); return }
             }
             let diff = diff_reports(base_rep, head_rep)
             let out = if fmt == "md" || fmt == "markdown" { emit_diff_markdown(diff) } else { emit_diff_json(diff, false) }
@@ -263,7 +263,7 @@ fn handle_tool_call(id_raw: str, params: std.json.Cursor) needs { std.sys.Fs, st
             if path.len() == 0u64 { mcp_tool_text(id_raw, "missing required argument: path", true); return }
             match scan_target(path, "", true, 2048u64) {
                 .Ok(rep) => mcp_tool_text(id_raw, emit_reachability_json(rep.reachability, false), false)
-                .Err(e) => mcp_tool_text(id_raw, e, true)
+                .Err(e) => mcp_tool_text(id_raw, e.message, true)
             }
         }
         "sbom_fix_caps" => {
@@ -272,7 +272,7 @@ fn handle_tool_call(id_raw: str, params: std.json.Cursor) needs { std.sys.Fs, st
             if path.len() == 0u64 { mcp_tool_text(id_raw, "missing required argument: path", true); return }
             match scan_target(path, "", true, 2048u64) {
                 .Ok(rep) => mcp_tool_text(id_raw, emit_fix_caps(rep, fmt), false)
-                .Err(e) => mcp_tool_text(id_raw, e, true)
+                .Err(e) => mcp_tool_text(id_raw, e.message, true)
             }
         }
         "sbom_tags" => mcp_tool_text(id_raw, emit_tags_summary(true), false)

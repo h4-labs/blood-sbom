@@ -15,12 +15,12 @@ fn extract_comment_kv(comment: str, key: str) -> str {
 }
 
 /// Parses an SPDX 3.0.1 JSON-LD document (`@context` / `@graph`) into ScanReport.
-pub fn parse_spdx_json(src: str) -> Result<ScanReport, str> {
+pub fn parse_spdx_json(src: str) -> Result<ScanReport, SbomError> {
     let bytes = std.bytes.of_str(src)
     let root = std.json.Cursor.new(bytes.view_of())
     let graph_cur = match json_opt_field(root, "@graph") {
         .Some(gc) => gc
-        .None => return .Err("SPDX JSON-LD missing @graph array")
+        .None => return .Err(sbom_err(.Parse, "SPDX JSON-LD missing @graph array"))
     }
 
     let root_id = ""

@@ -13,7 +13,7 @@ fn parse_cdx_caps_str(raw: str) -> u16 {
 }
 
 /// Parses `blood-sbom-snapshot/v1`, CycloneDX 1.5/1.6/1.7 JSON, OR SPDX 3.0.1 JSON-LD into ScanReport.
-pub fn parse_any_sbom_json(src: str) -> Result<ScanReport, str> {
+pub fn parse_any_sbom_json(src: str) -> Result<ScanReport, SbomError> {
     let bytes = std.bytes.of_str(src)
     let root = std.json.Cursor.new(bytes.view_of())
     if json_opt_field(root, "@graph").is_some() {
