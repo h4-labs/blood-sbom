@@ -1,10 +1,10 @@
 Package {
     name: "blood_sbom_wasm"
-    version: "1.8.0"
+    version: "1.9.0"
     deps: [
         Dep { name: "blood_sbom_core", source: .Path { path: "../core" }, caps: [] }
     ]
-    ffi: Ffi { symbols: ["bsbom_scan"] }
+    ffi: Ffi { symbols: ["bsbom_scan", "bsbom_diff"] }
     caps: []
     test_caps: []
 }

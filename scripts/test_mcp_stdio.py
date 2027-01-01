@@ -60,7 +60,7 @@ def main():
             # 1. initialize
             r1 = send_recv(proc, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
             assert r1["result"]["serverInfo"]["name"] == "blood-sbom", r1
-            assert r1["result"]["serverInfo"]["version"] == "1.8.0", r1
+            assert r1["result"]["serverInfo"]["version"] == "1.9.0", r1
             assert r1["result"]["protocolVersion"] == "2026-07-28", r1
 
             # 2. notification produces no response
@@ -129,7 +129,7 @@ def main():
             assert "default-src 'none'" in html_doc
             assert "<script" not in html_doc.lower()
             assert "<svg" in html_doc
-            assert "blood-sbom 1.8.0 Supply-Chain" in html_doc
+            assert "blood-sbom 1.9.0 Supply-Chain" in html_doc
             assert "capability-authority graph" in html_doc
 
             # 8. sbom_least_privilege
@@ -168,6 +168,15 @@ def main():
             df = json.loads(r9["result"]["content"][0]["text"])
             assert df["net_new_caps_count"] == 1 and len(df["widened_caps"]) == 1, df
 
+            # 11a. sbom_diff svg (zero-script Delta SVG)
+            r9s = send_recv(proc, {
+                "jsonrpc": "2.0", "id": 90, "method": "tools/call",
+                "params": {"name": "sbom_diff", "arguments": {"base": base_cdx, "head": head_cdx, "format": "svg"}},
+            })
+            assert not r9s["result"]["isError"], r9s
+            dsvg = r9s["result"]["content"][0]["text"]
+            assert dsvg.startswith("<svg ") and 'data-verdict="regressed"' in dsvg and "<script" not in dsvg.lower(), dsvg[:120]
+
             # 11b. sbom_reachability & sbom_fix_caps
             r_cg = send_recv(proc, {
                 "jsonrpc": "2.0", "id": 91, "method": "tools/call",
@@ -196,7 +205,7 @@ def main():
             proc.stdin.close()
             rc = proc.wait(timeout=10)
             assert rc == 0, f"mcp server exited {rc}, stderr={proc.stderr.read()}"
-            print("MCP STDIO OK: 16/16 checks passed (9 tools, 49 rules, html, tags, exclude, reachability, fix-caps, CDX/SPDX diff, errors)")
+            print("MCP STDIO OK: 17/17 checks passed (9 tools, 49 rules, html, diff svg, tags, exclude, reachability, fix-caps, CDX/SPDX diff, errors)")
         finally:
             if proc.poll() is None:
                 proc.kill()

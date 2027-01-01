@@ -64,7 +64,7 @@ def check_wasm_zero_imports(path: pathlib.Path):
                 _, q = uleb(b, q + 1)
         pos = end
     assert len(imports) == 0, f"WASM MUST have 0 imports, got {imports}"
-    for req in ("memory", "blood_alloc", "blood_free", "bsbom_scan"):
+    for req in ("memory", "blood_alloc", "blood_free", "bsbom_scan", "bsbom_diff"):
         assert req in exports, f"WASM missing required export {req}: {exports}"
     print(f"PASS [wasm]: 0 host imports, {len(b)} B, exports={exports}")
 

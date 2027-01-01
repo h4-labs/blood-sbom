@@ -1469,7 +1469,7 @@ test "v1.5.0 emit_html produces zero-script CSP SVG dossier with full XSS escapi
     assert doc.contains("&lt;img src=x onerror=alert(2)&gt;")
     assert doc.contains("tls.awslc: true")
     assert doc.contains("src/&lt;b&gt;a&lt;/b&gt;.blood:7")
-    assert doc.contains("blood-sbom 1.8.0 Supply-Chain")
+    assert doc.contains("blood-sbom 1.9.0 Supply-Chain")
 }
 
 
@@ -1695,4 +1695,108 @@ Package {
     assert html.contains("Capability-Authority &amp; FFI Escalation Graph (SVG)")
     assert html.contains("aria-label=\"capability-authority graph\"")
     assert !html.contains("<script")
+}
+
+test "v1.9.0 emit_diff_svg verdicts, overflow cap, XSS escaping, and diff_snapshot_bytes" {
+    let base_cdx = """
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.6",
+  "metadata": { "component": { "name": "app<1>", "version": "1.0.0" } },
+  "components": [
+    { "type": "library", "name": "net_mod", "version": "0.1.0",
+      "properties": [{ "name": "blood:effective_caps", "value": "Net" }] },
+    { "type": "library", "name": "old_dep", "version": "0.2.0",
+      "properties": [{ "name": "blood:effective_caps", "value": "Fs" }] }
+  ]
+}
+"""
+    let head_cdx = """
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.6",
+  "metadata": { "component": { "name": "app<2>", "version": "1.1.0" } },
+  "components": [
+    { "type": "library", "name": "net_mod", "version": "0.2.0",
+      "properties": [
+        { "name": "blood:effective_caps", "value": "Fs,Net,Process" },
+        { "name": "blood:allow_ffi", "value": "true" }
+      ] },
+    { "type": "library", "name": "<script>evil()</script>", "version": "1.0.0",
+      "properties": [
+        { "name": "blood:effective_caps", "value": "Net" },
+        { "name": "blood:unaudited_tls", "value": "true" }
+      ] }
+  ]
+}
+"""
+    let svg_reg = match diff_snapshot_bytes(std.bytes.of_str(base_cdx).view_of(), std.bytes.of_str(head_cdx).view_of(), "svg") {
+        .Ok(s) => s
+        .Err(_) => { assert false; return }
+    }
+    assert svg_reg.contains("aria-label=\"sbom capability diff\"")
+    assert svg_reg.contains("data-verdict=\"regressed\"")
+    assert svg_reg.contains("REGRESSED")
+    assert svg_reg.contains("app&lt;1&gt; -&gt; app&lt;2&gt;")
+    assert svg_reg.contains("&lt;script&gt;evil()&lt;/script&gt;")
+    assert !svg_reg.contains("<script")
+    assert svg_reg.contains("Widened Capabilities")
+    assert svg_reg.contains("New FFI Exposure")
+    assert svg_reg.contains("New Unaudited Crypto / TLS")
+    assert svg_reg.contains("Added Dependencies")
+    assert svg_reg.contains("Removed Dependencies")
+
+    // Reversed diff narrows caps and has no regressions -> improved
+    let improved_head = """
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.6",
+  "metadata": { "component": { "name": "app", "version": "1.0.1" } },
+  "components": [
+    { "type": "library", "name": "net_mod", "version": "0.1.0",
+      "properties": [{ "name": "blood:effective_caps", "value": "Net" }] }
+  ]
+}
+"""
+    let svg_imp = match diff_snapshot_bytes(std.bytes.of_str(base_cdx).view_of(), std.bytes.of_str(improved_head).view_of(), "svg") {
+        .Ok(s) => s
+        .Err(_) => { assert false; return }
+    }
+    assert svg_imp.contains("data-verdict=\"improved\"")
+    assert svg_imp.contains("IMPROVED")
+
+    // Self-diff -> unchanged
+    let svg_same = match diff_snapshot_bytes(std.bytes.of_str(base_cdx).view_of(), std.bytes.of_str(base_cdx).view_of(), "svg") {
+        .Ok(s) => s
+        .Err(_) => { assert false; return }
+    }
+    assert svg_same.contains("data-verdict=\"unchanged\"")
+    assert svg_same.contains("UNCHANGED")
+
+    // Overflow truncation cap (12 added items -> "... +2 more")
+    let many_added: Vec<str> = []
+    for i in 0u64..12u64 { many_added.push("dep_${i}@1.0.0") }
+    let big_diff = SnapshotDiff {
+        base_name: "b"
+        head_name: "h"
+        added_deps: many_added
+        removed_deps: []
+        changed_versions: []
+        widened_caps: []
+        narrowed_caps: []
+        new_ffi: []
+        new_unaudited: []
+        new_binary_imports: []
+        new_high_findings: []
+        net_new_caps_count: 0u64
+    }
+    let svg_big = emit_diff_svg(big_diff)
+    assert svg_big.contains("... +2 more")
+    assert svg_big.contains("data-verdict=\"unchanged\"")
+
+    // Invalid format and invalid JSON return Err cleanly
+    let bad_fmt = diff_snapshot_bytes(std.bytes.of_str(base_cdx).view_of(), std.bytes.of_str(base_cdx).view_of(), "xml")
+    assert match bad_fmt { .Err(_) => true, .Ok(_) => false }
+    let bad_json = diff_snapshot_bytes(std.bytes.of_str("{bad").view_of(), std.bytes.of_str(base_cdx).view_of(), "svg")
+    assert match bad_json { .Err(_) => true, .Ok(_) => false }
 }
