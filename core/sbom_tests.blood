@@ -1423,3 +1423,43 @@ test "v1.4.0 PE writable/non-exec EP and ELF unsafe PT_INTERP emit BSBOM-BIN-012
     assert explain_rule("BSBOM-BIN-012").is_some()
     assert explain_rule("BSBOM-BIN-013").is_some()
 }
+
+test "v1.5.0 emit_html produces zero-script CSP SVG dossier with full XSS escaping" {
+    let bun = empty_bundle("<script>alert(1)</script>")
+    bun.root_version = "1.0\"&'0"
+    bun.toolchain = "0.0.28"
+    bun.tls_awslc_explicit = true
+    bun.files_scanned = 2u64
+    bun.bytes_scanned = 512u64
+    bun.packages.push(PackageManifest {
+        name: "pkg_<xss>", version: "0.1.0", entry: "main", manifest_path: "pkg/package.blood",
+        toolchain: "0.0.28", caps_declared: true, caps_mask: CAP_FS | CAP_NET,
+        test_caps_declared: false, test_caps_mask: 0u16,
+        has_ffi: false, ffi_detail: "", ffi_archives: [], deps: [], test_deps: [], grants: [],
+    })
+    bun.unaudited_hits.push(UnauditedHit {
+        file: "src/<b>a</b>.blood", line: 7u64, module_name: "std.crypto",
+        category: "unaudited_crypto", detail: "hash(\"x\")",
+    })
+    let rep = analyze_bundle(bun)
+    rep.findings.push(Finding {
+        rule_id: "BSBOM-TLS-001", severity: .High, message: "<img src=x onerror=alert(2)>",
+        component: "app'\"&", file: "main.blood", line: 3u64, evidence: "tls",
+    })
+    let doc = match render_report(rep, "html", false) {
+        .Ok(s) => s
+        .Err(_) => { assert false; return }
+    }
+    assert doc.starts_with("<!DOCTYPE html>")
+    assert doc.contains("default-src 'none'; style-src 'unsafe-inline';")
+    assert !doc.contains("<script")
+    assert !doc.contains("<SCRIPT")
+    assert !doc.contains("<img src=x")
+    assert doc.contains("<svg ")
+    assert doc.contains("&lt;script&gt;alert(1)&lt;/script&gt;")
+    assert doc.contains("1.0&quot;&amp;&#39;0")
+    assert doc.contains("&lt;img src=x onerror=alert(2)&gt;")
+    assert doc.contains("tls.awslc: true")
+    assert doc.contains("src/&lt;b&gt;a&lt;/b&gt;.blood:7")
+    assert doc.contains("blood-sbom 1.5.0 Supply-Chain")
+}

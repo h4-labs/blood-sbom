@@ -308,7 +308,7 @@ pub fn scan_target(
 
 fn print_usage() needs { std.sys.Stdio } {
     let msg = """
-blood-sbom 0.7.0 - Supply-chain SBOM, CBOM, OpenVEX, call-graph reachability, AST, archive & binary auditor
+blood-sbom 1.5.0 - Supply-chain SBOM, CBOM, OpenVEX, call-graph reachability, AST, archive & binary auditor
 
 Usage:
   blood-sbom scan [PATH] [options]        Scan a repo, file, binary, or archive (default PATH=.)
@@ -320,14 +320,14 @@ Usage:
   blood-sbom archive <FILE> [--pretty]    Inspect .tar, .tar.gz, .tar.zst, .zip, or Unix ar (.a) archive
   blood-sbom diff <BASE.json> <HEAD.json> Diff snapshots, CycloneDX 1.5–1.7, OR SPDX 3.0.1 JSON-LD
   blood-sbom gate [PATH] [policy flags]   Exit non-zero if policy gate, --policy, or --baseline fails
-  blood-sbom rules [--format json]        List all 33 BSBOM-* security and provenance rules
+  blood-sbom rules [--format json]        List all 45 BSBOM-* security and provenance rules
   blood-sbom tags [--format json]         List all rule CWE/domain tags and rule counts
   blood-sbom explain <RULE_ID>            Show rationale and remediation for a rule ID
   blood-sbom mcp                          Run read-only JSON-RPC 2.0 MCP server on stdio (9 tools)
   blood-sbom version                      Print version
 
 Options:
-  --format FMT              cdx|spdx|vex|sarif|json|md|mermaid|dot (default: cdx for scan, md for diff)
+  --format FMT              cdx|spdx|vex|sarif|json|md|mermaid|dot|html (default: cdx for scan, md for diff)
   --output, -o FILE         Write output to FILE instead of stdout
   --advisories FILE         Path to blood-advisories.json or OSV v1.6 JSON
   --policy FILE             Declarative JSON OrgPolicy file for gate/scan/bin/archive

@@ -60,7 +60,7 @@ def main():
             # 1. initialize
             r1 = send_recv(proc, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
             assert r1["result"]["serverInfo"]["name"] == "blood-sbom", r1
-            assert r1["result"]["serverInfo"]["version"] == "1.4.0", r1
+            assert r1["result"]["serverInfo"]["version"] == "1.5.0", r1
             assert r1["result"]["protocolVersion"] == "2026-07-28", r1
 
             # 2. notification produces no response
@@ -117,6 +117,19 @@ def main():
             cdx = json.loads(r5["result"]["content"][0]["text"])
             assert cdx["bomFormat"] == "CycloneDX" and cdx["specVersion"] == "1.6", cdx.get("bomFormat")
             assert not any(c.get("name") in ("tls", "tls.io") for c in cdx["components"]), "exclude failed"
+
+            # 7b. sbom_scan html dossier (zero-script SVG + strict CSP)
+            r5h = send_recv(proc, {
+                "jsonrpc": "2.0", "id": 51, "method": "tools/call",
+                "params": {"name": "sbom_scan", "arguments": {"path": REPO, "format": "html", "exclude": "tests/fixtures"}},
+            })
+            assert not r5h["result"]["isError"], r5h
+            html_doc = r5h["result"]["content"][0]["text"]
+            assert html_doc.startswith("<!DOCTYPE html>"), html_doc[:80]
+            assert "default-src 'none'" in html_doc
+            assert "<script" not in html_doc.lower()
+            assert "<svg" in html_doc
+            assert "blood-sbom 1.5.0 Supply-Chain" in html_doc
 
             # 8. sbom_least_privilege
             r6 = send_recv(proc, {
@@ -182,7 +195,7 @@ def main():
             proc.stdin.close()
             rc = proc.wait(timeout=10)
             assert rc == 0, f"mcp server exited {rc}, stderr={proc.stderr.read()}"
-            print("MCP STDIO OK: 15/15 checks passed (9 tools, 45 rules, tags, exclude, reachability, fix-caps, CDX/SPDX diff, errors)")
+            print("MCP STDIO OK: 16/16 checks passed (9 tools, 45 rules, html, tags, exclude, reachability, fix-caps, CDX/SPDX diff, errors)")
         finally:
             if proc.poll() is None:
                 proc.kill()

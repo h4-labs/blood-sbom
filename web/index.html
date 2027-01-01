@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self' blob:; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self';">
-<title>blood-sbom v1.4.0 — Offline Supply-Chain, CBOM, Reachability & Binary Workbench</title>
+<title>blood-sbom v1.5.0 — Offline Supply-Chain, CBOM, Reachability & Binary Workbench</title>
 <style>
   :root {
     --bg: #0b0f14; --panel: #121820; --panel2: #18202b; --border: #2a3441;
@@ -71,7 +71,7 @@
 <body>
 <header>
   <h1>blood-sbom</h1>
-  <span class="ver">v1.4.0 · Blood 0.0.28</span>
+  <span class="ver">v1.5.0 · Blood 0.0.28</span>
   <span class="badge" id="wasm-badge">loading wasm…</span>
   <span class="badge info">0 host imports · 100% offline</span>
   <span class="spacer"></span>
@@ -122,6 +122,7 @@
         <button data-fmt="md">Markdown</button>
         <button data-fmt="mermaid">Mermaid</button>
         <button data-fmt="dot">Graphviz DOT</button>
+        <button data-fmt="html">HTML Dossier</button>
       </div>
     </div>
   </section>
@@ -234,6 +235,7 @@
           <option value="md">Markdown</option>
           <option value="mermaid">Mermaid Graph</option>
           <option value="dot">Graphviz DOT</option>
+          <option value="html">HTML Dossier (zero-script SVG)</option>
         </select>
         <button class="primary" id="download-btn" disabled>Download</button>
         <button id="copy-btn" disabled>Copy</button>
@@ -777,7 +779,7 @@
     $("fmt").value = fmt;
     if (!wasm || !lastBytes) return;
     lastText = wasmScan(lastBytes, lastName, fmt);
-    if (fmt !== "md" && fmt !== "mermaid" && fmt !== "dot") {
+    if (fmt !== "md" && fmt !== "mermaid" && fmt !== "dot" && fmt !== "html") {
       try { lastText = JSON.stringify(JSON.parse(lastText), null, 2); } catch {}
     }
     $("out").textContent = lastText;
@@ -866,8 +868,9 @@
   $("fmt").addEventListener("change", () => runRawFormat());
   $("download-btn").addEventListener("click", () => {
     const fmt = $("fmt").value;
-    const ext = fmt === "md" ? "md" : fmt === "mermaid" ? "mmd" : fmt === "dot" ? "dot" : "json";
-    const blob = new Blob([lastText], { type: "text/plain;charset=utf-8" });
+    const ext = fmt === "md" ? "md" : fmt === "mermaid" ? "mmd" : fmt === "dot" ? "dot" : fmt === "html" ? "html" : "json";
+    const mime = fmt === "html" ? "text/html;charset=utf-8" : "text/plain;charset=utf-8";
+    const blob = new Blob([lastText], { type: mime });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url; a.download = (lastName || "blood-sbom") + "." + fmt + "." + ext; a.click();

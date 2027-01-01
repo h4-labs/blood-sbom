@@ -1,9 +1,9 @@
 // Unified pure-Blood public facade for blood-sbom (caps: [], deps: []).
 
-pub const VERSION: str = "1.4.0"
+pub const VERSION: str = "1.5.0"
 
 /// Renders a ScanReport in the requested format:
-/// "cdx" | "cyclonedx" | "spdx" | "vex" | "openvex" | "sarif" | "json" | "md" | "mermaid" | "dot"
+/// "cdx" | "cyclonedx" | "spdx" | "vex" | "openvex" | "sarif" | "json" | "md" | "mermaid" | "dot" | "html"
 pub fn render_report(report: ScanReport, fmt: str, pretty: bool) -> Result<str, str> {
     match fmt {
         "cdx" => .Ok(emit_cyclonedx(report, pretty))
@@ -17,7 +17,8 @@ pub fn render_report(report: ScanReport, fmt: str, pretty: bool) -> Result<str, 
         "markdown" => .Ok(emit_markdown_summary(report))
         "mermaid" => .Ok(emit_mermaid(report))
         "dot" => .Ok(emit_dot(report))
-        _ => .Err("unsupported format '$fmt' (expected cdx|spdx|vex|sarif|json|md|mermaid|dot)")
+        "html" => .Ok(emit_html(report))
+        _ => .Err("unsupported format '$fmt' (expected cdx|spdx|vex|sarif|json|md|mermaid|dot|html)")
     }
 }
 
