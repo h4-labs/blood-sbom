@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self' blob:; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self';">
-<title>blood-sbom v1.9.0 — Offline Supply-Chain, CBOM, Reachability &amp; Binary Workbench</title>
+<title>blood-sbom v1.10.0 — Offline Supply-Chain, CBOM, Reachability &amp; Binary Workbench</title>
 <style>
   :root {
     --bg: #0b0f14; --panel: #121820; --panel2: #18202b; --border: #2a3441;
@@ -71,7 +71,7 @@
 <body>
 <header>
   <h1>blood-sbom</h1>
-  <span class="ver">v1.9.0 · Blood 0.0.30</span>
+  <span class="ver">v1.10.0 · Blood 0.0.30</span>
   <span class="badge" id="wasm-badge">loading wasm…</span>
   <span class="badge info">0 host imports · 100% offline</span>
   <span class="spacer"></span>
@@ -226,6 +226,8 @@
       <div class="controls" style="margin-bottom:10px">
         <button id="diff-dl-svg" disabled>Download Diff SVG</button>
         <button id="diff-dl-json" disabled>Download Diff JSON</button>
+        <button id="diff-dl-sarif" disabled>Download Diff SARIF</button>
+        <button id="diff-dl-junit" disabled>Download Diff JUnit</button>
         <span class="status" id="diff-status">Zero-script SVG rendered locally by bsbom_diff.</span>
       </div>
       <div id="diff-svg-wrap" class="hidden" style="overflow:auto;background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:12px;margin-bottom:12px"></div>
@@ -280,6 +282,8 @@
   let diffHeadBytes = null;
   let lastDiffSvg = "";
   let lastDiffJson = "";
+  let lastDiffSarif = "";
+  let lastDiffJunit = "";
   let gState = { tx: 0, ty: 0, scale: 1 };
 
   const $ = (id) => document.getElementById(id);
@@ -831,8 +835,12 @@
     svgWrap.classList.add("hidden");
     $("diff-dl-svg").disabled = true;
     $("diff-dl-json").disabled = true;
+    $("diff-dl-sarif").disabled = true;
+    $("diff-dl-junit").disabled = true;
     lastDiffSvg = "";
     lastDiffJson = "";
+    lastDiffSarif = "";
+    lastDiffJunit = "";
     if (!diffBase || !diffHead) return;
     if (wasm && typeof wasm.bsbom_diff === "function" && diffBaseBytes && diffHeadBytes) {
       try {
@@ -841,6 +849,14 @@
         if (!parsedDiff.error) {
           lastDiffJson = JSON.stringify(parsedDiff, null, 2);
           $("diff-dl-json").disabled = false;
+          try {
+            lastDiffSarif = wasmDiff(diffBaseBytes, diffHeadBytes, "sarif");
+            $("diff-dl-sarif").disabled = !lastDiffSarif;
+          } catch {}
+          try {
+            lastDiffJunit = wasmDiff(diffBaseBytes, diffHeadBytes, "junit");
+            $("diff-dl-junit").disabled = !lastDiffJunit;
+          } catch {}
           const svgRaw = wasmDiff(diffBaseBytes, diffHeadBytes, "svg");
           if (svgRaw.startsWith("<svg")) {
             lastDiffSvg = svgRaw;
@@ -981,6 +997,20 @@
     const url = URL.createObjectURL(new Blob([lastDiffJson], { type: "application/json;charset=utf-8" }));
     const a = document.createElement("a");
     a.href = url; a.download = "blood-sbom-diff.json"; a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
+  $("diff-dl-sarif").addEventListener("click", () => {
+    if (!lastDiffSarif) return;
+    const url = URL.createObjectURL(new Blob([lastDiffSarif], { type: "application/sarif+json;charset=utf-8" }));
+    const a = document.createElement("a");
+    a.href = url; a.download = "blood-sbom-diff.sarif"; a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
+  $("diff-dl-junit").addEventListener("click", () => {
+    if (!lastDiffJunit) return;
+    const url = URL.createObjectURL(new Blob([lastDiffJunit], { type: "application/xml;charset=utf-8" }));
+    const a = document.createElement("a");
+    a.href = url; a.download = "blood-sbom-diff.junit.xml"; a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   });
 
