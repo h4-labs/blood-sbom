@@ -229,9 +229,17 @@ const diffSvg = callDiff(enc.encode(baseCdx), enc.encode(headCdx), "svg");
 if (!diffSvg.startsWith("<svg ") || !diffSvg.includes('data-verdict="regressed"') || diffSvg.toLowerCase().includes("<script") || !diffSvg.includes("&lt;script&gt;alert(1)&lt;/script&gt;")) {
   throw new Error("bsbom_diff SVG failed: " + diffSvg.slice(0, 240));
 }
+const diffSarif = JSON.parse(callDiff(enc.encode(baseCdx), enc.encode(headCdx), "sarif"));
+if (diffSarif.version !== "2.1.0" || diffSarif.runs[0].results.length < 2 || !/^[0-9a-f]{64}$/.test(diffSarif.runs[0].results[0].partialFingerprints.primaryLocationLineHash)) {
+  throw new Error("bsbom_diff SARIF failed: " + JSON.stringify(diffSarif).slice(0, 240));
+}
+const diffJunit = callDiff(enc.encode(baseCdx), enc.encode(headCdx), "junit");
+if (!diffJunit.includes('<testsuites name="blood-sbom-diff"') || diffJunit.includes("<script>")) {
+  throw new Error("bsbom_diff JUnit failed: " + diffJunit.slice(0, 240));
+}
 const diffErr = JSON.parse(callDiff(enc.encode("{bad"), enc.encode(headCdx), "svg"));
 if (!diffErr.error) {
   throw new Error("expected JSON error for bad base SBOM");
 }
-console.log("PASS [wasm-node 8]: bsbom_diff JSON + zero-script Delta SVG + XSS escape + error handling inside wasm32");
+console.log("PASS [wasm-node 8]: bsbom_diff JSON + SVG + SARIF 2.1.0 + JUnit XML + XSS escape + error handling inside wasm32");
 console.log("ALL WASM32 NODE RUNTIME TESTS PASSED");

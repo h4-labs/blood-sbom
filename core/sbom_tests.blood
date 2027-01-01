@@ -1469,7 +1469,7 @@ test "v1.5.0 emit_html produces zero-script CSP SVG dossier with full XSS escapi
     assert doc.contains("&lt;img src=x onerror=alert(2)&gt;")
     assert doc.contains("tls.awslc: true")
     assert doc.contains("src/&lt;b&gt;a&lt;/b&gt;.blood:7")
-    assert doc.contains("blood-sbom 1.9.0 Supply-Chain")
+    assert doc.contains("blood-sbom 1.10.0 Supply-Chain")
 }
 
 
@@ -1799,4 +1799,35 @@ test "v1.9.0 emit_diff_svg verdicts, overflow cap, XSS escaping, and diff_snapsh
     assert match bad_fmt { .Err(_) => true, .Ok(_) => false }
     let bad_json = diff_snapshot_bytes(std.bytes.of_str("{bad").view_of(), std.bytes.of_str(base_cdx).view_of(), "svg")
     assert match bad_json { .Err(_) => true, .Ok(_) => false }
+}
+
+test "v1.10.0 emit_diff_sarif and emit_diff_junit escape XSS and count failures" {
+    let diff = SnapshotDiff {
+        base_name: "a<1>.json"
+        head_name: "b<2>.json"
+        added_deps: ["pkg-new@1.0.0"]
+        removed_deps: []
+        changed_versions: []
+        widened_caps: ["core +Net"]
+        narrowed_caps: ["cli -Fs"]
+        new_ffi: []
+        new_unaudited: []
+        new_binary_imports: ["system"]
+        new_high_findings: ["BSBOM-001 <script>&x"]
+        net_new_caps_count: 1u64
+    }
+    let sarif = emit_diff_sarif(diff)
+    assert sarif.contains("\"version\":\"2.1.0\"") && sarif.contains("\"BSBOM-DIFF-CAPS\"") && sarif.contains("\"BSBOM-DIFF-IMPORT\"") && sarif.contains("\"BSBOM-DIFF-DEP\"")
+    assert sarif.contains("\"primaryLocationLineHash\":\"")
+    let ju = emit_diff_junit(diff)
+    assert ju.contains("<testsuites name=\"blood-sbom-diff\" tests=\"5\" failures=\"3\"")
+    assert ju.contains("value=\"a&lt;1&gt;.json\"") && ju.contains("&lt;script&gt;&amp;x") && !ju.contains("<script>")
+    let clean_d = SnapshotDiff {
+        base_name: "c.json", head_name: "c.json",
+        added_deps: [], removed_deps: [], changed_versions: [],
+        widened_caps: [], narrowed_caps: [], new_ffi: [], new_unaudited: [],
+        new_binary_imports: [], new_high_findings: [], net_new_caps_count: 0u64
+    }
+    let jc = emit_diff_junit(clean_d)
+    assert jc.contains("tests=\"1\" failures=\"0\"") && jc.contains("name=\"DIFF-CLEAN\"")
 }

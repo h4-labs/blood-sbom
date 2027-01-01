@@ -1,6 +1,6 @@
 // Unified pure-Blood public facade for blood-sbom (caps: [], deps: []).
 
-pub const VERSION: str = "1.9.0"
+pub const VERSION: str = "1.10.0"
 
 /// Renders a ScanReport in the requested format:
 /// "cdx" | "cyclonedx" | "spdx" | "vex" | "openvex" | "sarif" | "json" | "md" | "mermaid" | "dot" | "html"
@@ -200,6 +200,8 @@ pub fn diff_snapshot_bytes(base: [u8], head: [u8], fmt: str) -> Result<str, Sbom
         "md" => .Ok(emit_diff_markdown(diff))
         "markdown" => .Ok(emit_diff_markdown(diff))
         "svg" => .Ok(emit_diff_svg(diff))
-        _ => .Err(sbom_err(.Format, "unsupported diff format '$fmt' (expected json|md|svg)"))
+        "sarif" => .Ok(emit_diff_sarif(diff))
+        "junit" => .Ok(emit_diff_junit(diff))
+        _ => .Err(sbom_err(.Format, "unsupported diff format '$fmt' (expected json|md|svg|sarif|junit)"))
     }
 }

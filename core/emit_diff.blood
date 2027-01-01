@@ -708,3 +708,111 @@ pub fn emit_diff_svg(diff: SnapshotDiff) -> str {
     out.push_str("</svg>")
     std.text.from_utf8_lossy(out.view_of())
 }
+
+struct SbomDiffSarifItem {
+    rule_id: str
+    level: str
+    category: str
+    msg: str
+    key: str
+}
+
+fn push_sbom_diff_sarif_group(mut out: std.bytes.Bytes, first: bool, d: SnapshotDiff, items: [str], rule_id: str, level: str, category: str) -> bool {
+    let f = first
+    for txt in items {
+        if !f { out.push_byte(44u8) }
+        f = false
+        let fp = sha256_str_hex("${d.base_name}|${d.head_name}|${category}|${txt}")
+        let it = SbomDiffSarifItem { rule_id: rule_id.clone(), level: level.clone(), category: category.clone(), msg: "[${category}] ${txt}", key: fp }
+        out.push_str("{\"ruleId\":")
+        push_json_str(mut out, it.rule_id)
+        out.push_str(",\"level\":")
+        push_json_str(mut out, it.level)
+        out.push_str(",\"baselineState\":\"new\",\"message\":{\"text\":")
+        push_json_str(mut out, it.msg)
+        out.push_str("},\"partialFingerprints\":{\"primaryLocationLineHash\":")
+        push_json_str(mut out, it.key)
+        out.push_str("},\"properties\":{\"category\":")
+        push_json_str(mut out, it.category)
+        out.push_str("}}")
+    }
+    f
+}
+
+pub fn emit_diff_sarif(diff: SnapshotDiff) -> str {
+    let out = std.bytes.Bytes.with_capacity(2048u64)
+    out.push_str("{\"$$schema\":\"https://json.schemastore.org/sarif-2.1.0.json\",\"version\":\"2.1.0\",\"runs\":[{\"tool\":{\"driver\":{\"name\":\"blood-sbom\",\"version\":")
+    push_json_str(mut out, VERSION)
+    out.push_str(",\"informationUri\":\"https://github.com/h4-labs/blood-sbom\",\"rules\":[")
+    out.push_str("{\"id\":\"BSBOM-DIFF-CAPS\",\"name\":\"WidenedCapabilities\",\"shortDescription\":{\"text\":\"Package or component gained new effective capabilities\"},\"defaultConfiguration\":{\"level\":\"error\"}},")
+    out.push_str("{\"id\":\"BSBOM-DIFF-FFI\",\"name\":\"NewFfiExposure\",\"shortDescription\":{\"text\":\"New FFI permission or symbol exposure introduced\"},\"defaultConfiguration\":{\"level\":\"error\"}},")
+    out.push_str("{\"id\":\"BSBOM-DIFF-UNAUDITED\",\"name\":\"NewUnauditedCryptoTls\",\"shortDescription\":{\"text\":\"New unaudited crypto or TLS usage introduced\"},\"defaultConfiguration\":{\"level\":\"error\"}},")
+    out.push_str("{\"id\":\"BSBOM-DIFF-FINDING\",\"name\":\"NewHighFinding\",\"shortDescription\":{\"text\":\"New high or critical supply-chain finding introduced\"},\"defaultConfiguration\":{\"level\":\"error\"}},")
+    out.push_str("{\"id\":\"BSBOM-DIFF-IMPORT\",\"name\":\"NewBinaryImport\",\"shortDescription\":{\"text\":\"New binary import symbol introduced\"},\"defaultConfiguration\":{\"level\":\"warning\"}},")
+    out.push_str("{\"id\":\"BSBOM-DIFF-DEP\",\"name\":\"DependencyChurn\",\"shortDescription\":{\"text\":\"Dependency added or version changed\"},\"defaultConfiguration\":{\"level\":\"note\"}}")
+    out.push_str("]}},\"properties\":{\"schema\":\"blood-sbom-diff/v1\",\"base\":")
+    push_json_str(mut out, diff.base_name)
+    out.push_str(",\"head\":")
+    push_json_str(mut out, diff.head_name)
+    out.push_str(",\"net_new_caps_count\":${diff.net_new_caps_count},\"widened_caps_count\":${diff.widened_caps.len()},\"new_ffi_count\":${diff.new_ffi.len()},\"new_unaudited_count\":${diff.new_unaudited.len()},\"new_high_findings_count\":${diff.new_high_findings.len()},\"new_binary_imports_count\":${diff.new_binary_imports.len()},\"added_deps_count\":${diff.added_deps.len()},\"removed_deps_count\":${diff.removed_deps.len()},\"narrowed_caps_count\":${diff.narrowed_caps.len()}},\"results\":[")
+    let first = true
+    first = push_sbom_diff_sarif_group(mut out, first, diff, diff.widened_caps.view_of(), "BSBOM-DIFF-CAPS", "error", "widened_caps")
+    first = push_sbom_diff_sarif_group(mut out, first, diff, diff.new_ffi.view_of(), "BSBOM-DIFF-FFI", "error", "new_ffi")
+    first = push_sbom_diff_sarif_group(mut out, first, diff, diff.new_unaudited.view_of(), "BSBOM-DIFF-UNAUDITED", "error", "new_unaudited")
+    first = push_sbom_diff_sarif_group(mut out, first, diff, diff.new_high_findings.view_of(), "BSBOM-DIFF-FINDING", "error", "new_high_findings")
+    first = push_sbom_diff_sarif_group(mut out, first, diff, diff.new_binary_imports.view_of(), "BSBOM-DIFF-IMPORT", "warning", "new_binary_imports")
+    first = push_sbom_diff_sarif_group(mut out, first, diff, diff.added_deps.view_of(), "BSBOM-DIFF-DEP", "note", "added_deps")
+    let _ = push_sbom_diff_sarif_group(mut out, first, diff, diff.changed_versions.view_of(), "BSBOM-DIFF-DEP", "note", "changed_versions")
+    out.push_str("]}]}")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+fn push_sbom_diff_junit_group(mut out: std.bytes.Bytes, items: [str], category: str, fail_type: str) {
+    for txt in items {
+        let cname = "blood-sbom.diff.${html_escape(category)}"
+        let tname = "${html_escape(cg_trunc(txt, 96u64))}"
+        if fail_type.len() > 0u64 {
+            out.push_str("    <testcase classname=\"${cname}\" name=\"${tname}\"><failure type=\"${html_escape(fail_type)}\" message=\"${html_escape(txt)}\">${html_escape(category)}</failure></testcase>\n")
+        } else {
+            out.push_str("    <testcase classname=\"${cname}\" name=\"${tname}\"/>\n")
+        }
+    }
+}
+
+pub fn emit_diff_junit(diff: SnapshotDiff) -> str {
+    let failures = diff.widened_caps.len() + diff.new_ffi.len() + diff.new_unaudited.len() + diff.new_high_findings.len() + diff.new_binary_imports.len()
+    let total = failures + diff.added_deps.len() + diff.changed_versions.len() + diff.narrowed_caps.len() + diff.removed_deps.len()
+    let tests = if total == 0u64 { 1u64 } else { total }
+    let out = std.bytes.Bytes.with_capacity(2048u64)
+    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
+    out.push_str("<testsuites name=\"blood-sbom-diff\" tests=\"${tests}\" failures=\"${failures}\" errors=\"0\" skipped=\"0\">\n")
+    out.push_str("  <testsuite name=\"blood-sbom-diff-v${html_escape(VERSION)}\" tests=\"${tests}\" failures=\"${failures}\" errors=\"0\" skipped=\"0\">\n")
+    out.push_str("    <properties>\n")
+    out.push_str("      <property name=\"schema\" value=\"blood-sbom-diff/v1\"/>\n")
+    out.push_str("      <property name=\"base\" value=\"${html_escape(diff.base_name)}\"/>\n")
+    out.push_str("      <property name=\"head\" value=\"${html_escape(diff.head_name)}\"/>\n")
+    out.push_str("      <property name=\"net_new_caps_count\" value=\"${diff.net_new_caps_count}\"/>\n")
+    out.push_str("      <property name=\"widened_caps_count\" value=\"${diff.widened_caps.len()}\"/>\n")
+    out.push_str("      <property name=\"new_ffi_count\" value=\"${diff.new_ffi.len()}\"/>\n")
+    out.push_str("      <property name=\"new_unaudited_count\" value=\"${diff.new_unaudited.len()}\"/>\n")
+    out.push_str("      <property name=\"new_high_findings_count\" value=\"${diff.new_high_findings.len()}\"/>\n")
+    out.push_str("      <property name=\"new_binary_imports_count\" value=\"${diff.new_binary_imports.len()}\"/>\n")
+    out.push_str("      <property name=\"narrowed_caps_count\" value=\"${diff.narrowed_caps.len()}\"/>\n")
+    out.push_str("      <property name=\"removed_deps_count\" value=\"${diff.removed_deps.len()}\"/>\n")
+    out.push_str("    </properties>\n")
+    if total == 0u64 {
+        out.push_str("    <testcase classname=\"blood-sbom.diff\" name=\"DIFF-CLEAN\"/>\n")
+    } else {
+        push_sbom_diff_junit_group(mut out, diff.widened_caps.view_of(), "widened_caps", "widened_caps")
+        push_sbom_diff_junit_group(mut out, diff.new_ffi.view_of(), "new_ffi", "new_ffi")
+        push_sbom_diff_junit_group(mut out, diff.new_unaudited.view_of(), "new_unaudited", "new_unaudited")
+        push_sbom_diff_junit_group(mut out, diff.new_high_findings.view_of(), "new_high_findings", "new_high_findings")
+        push_sbom_diff_junit_group(mut out, diff.new_binary_imports.view_of(), "new_binary_imports", "new_binary_imports")
+        push_sbom_diff_junit_group(mut out, diff.added_deps.view_of(), "added_deps", "")
+        push_sbom_diff_junit_group(mut out, diff.changed_versions.view_of(), "changed_versions", "")
+        push_sbom_diff_junit_group(mut out, diff.narrowed_caps.view_of(), "narrowed_caps", "")
+        push_sbom_diff_junit_group(mut out, diff.removed_deps.view_of(), "removed_deps", "")
+    }
+    out.push_str("  </testsuite>\n</testsuites>\n")
+    std.text.from_utf8_lossy(out.view_of())
+}
