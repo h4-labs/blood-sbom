@@ -308,7 +308,7 @@ pub fn scan_target(
 
 fn print_usage() needs { std.sys.Stdio } {
     let msg = """
-blood-sbom 1.9.0 - Supply-chain SBOM, CBOM, OpenVEX, call-graph reachability, AST, archive & binary auditor
+blood-sbom 1.10.0 - Supply-chain SBOM, CBOM, OpenVEX, call-graph reachability, AST, archive & binary auditor
 
 Usage:
   blood-sbom scan [PATH] [options]        Scan a repo, file, binary, or archive (default PATH=.)
@@ -318,7 +318,7 @@ Usage:
   blood-sbom fix-caps [PATH] [--format F] Emit per-package least-privilege `caps: [...]` diff (text|json)
   blood-sbom bin <FILE> [--pretty]        Inspect ELF64, Mach-O 64, PE32/PE32+, or WASM32 binary
   blood-sbom archive <FILE> [--pretty]    Inspect .tar, .tar.gz, .tar.zst, .zip, or Unix ar (.a) archive
-  blood-sbom diff <BASE.json> <HEAD.json> Diff snapshots, CycloneDX 1.5–1.7, OR SPDX 3.0.1 JSON-LD (md|json|svg)
+  blood-sbom diff <BASE.json> <HEAD.json> Diff snapshots, CycloneDX 1.5–1.7, OR SPDX 3.0.1 JSON-LD (md|json|svg|sarif|junit)
   blood-sbom gate [PATH] [policy flags]   Exit non-zero if policy gate, --policy, or --baseline fails
   blood-sbom rules [--format json]        List all 47 BSBOM-* security and provenance rules
   blood-sbom tags [--format json]         List all rule CWE/domain tags and rule counts
@@ -327,7 +327,7 @@ Usage:
   blood-sbom version                      Print version
 
 Options:
-  --format FMT              cdx|spdx|vex|sarif|json|md|mermaid|dot|capgraph-svg|html|svg (default: cdx for scan, md for diff)
+  --format FMT              cdx|spdx|vex|sarif|junit|json|md|mermaid|dot|capgraph-svg|html|svg (default: cdx for scan, md for diff)
   --output, -o FILE         Write output to FILE instead of stdout
   --advisories FILE         Path to blood-advisories.json or OSV v1.6 JSON
   --policy FILE             Declarative JSON OrgPolicy file for gate/scan/bin/archive
@@ -606,6 +606,10 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             emit_diff_json(diff, pretty)
         } else if fmt == "svg" {
             emit_diff_svg(diff)
+        } else if fmt == "sarif" {
+            emit_diff_sarif(diff)
+        } else if fmt == "junit" {
+            emit_diff_junit(diff)
         } else {
             emit_diff_markdown(diff)
         }

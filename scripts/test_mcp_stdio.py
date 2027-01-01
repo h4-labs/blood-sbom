@@ -60,7 +60,7 @@ def main():
             # 1. initialize
             r1 = send_recv(proc, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
             assert r1["result"]["serverInfo"]["name"] == "blood-sbom", r1
-            assert r1["result"]["serverInfo"]["version"] == "1.9.0", r1
+            assert r1["result"]["serverInfo"]["version"] == "1.10.0", r1
             assert r1["result"]["protocolVersion"] == "2026-07-28", r1
 
             # 2. notification produces no response
@@ -129,7 +129,7 @@ def main():
             assert "default-src 'none'" in html_doc
             assert "<script" not in html_doc.lower()
             assert "<svg" in html_doc
-            assert "blood-sbom 1.9.0 Supply-Chain" in html_doc
+            assert "blood-sbom 1.10.0 Supply-Chain" in html_doc
             assert "capability-authority graph" in html_doc
 
             # 8. sbom_least_privilege
