@@ -83,6 +83,10 @@
     <small>package.blood · workspace.blood · package.lock · thorn.lock · .blood · ELF64 · Mach-O 64 · PE32/PE32+ · .wasm · .tar/.tar.gz/.tar.zst/.zip/.a · snapshot · CycloneDX 1.5–1.7 · SPDX 3.0.1</small>
     <input type="file" id="file-input" hidden>
   </div>
+  <div class="controls">
+    <button class="primary" id="demo-btn">Load Sample package.blood Demo</button>
+    <span class="status">Audits over-privileged caps, FFI linkage, and unaudited TLS/crypto locally in WASM.</span>
+  </div>
 
   <nav class="tabs" id="tabs">
     <button data-tab="overview" class="active">Overview</button>
@@ -966,6 +970,31 @@
     inputEl.addEventListener("change", (e) => { if (e.target.files[0]) cb(e.target.files[0]); });
   }
 
+  $("demo-btn").addEventListener("click", () => {
+    if (!wasm) { $("status").textContent = "WASM still loading…"; return; }
+    const sample = [
+      'Package {',
+      '    name: "demo_gateway"',
+      '    version: "0.4.0"',
+      '    caps: [.Net, .Process, .Fs, .Stdio, .Env]',
+      '    allow_ffi: true',
+      '    deps: [',
+      '        Dep { name: "tls.awslc", version: "0.1.0" },',
+      '    ]',
+      '    Ffi {',
+      '        links: ["crypto", "ssl"]',
+      '    }',
+      '}',
+      '',
+    ].join("\n");
+    lastName = "demo/package.blood";
+    lastBytes = new TextEncoder().encode(sample);
+    const snapStr = wasmScan(lastBytes, lastName, "json");
+    try { currentReport = normalizeSbom(JSON.parse(snapStr)); } catch {}
+    runRawFormat($("fmt").value);
+    $("status").textContent = `Scanned ${lastName} (${lastBytes.length} B) locally via 0-import WASM.`;
+    renderAll();
+  });
   wireDrop($("drop"), $("file-input"), handleFile);
   wireDrop($("diff-base-drop"), $("diff-base-in"), async (f) => {
     try {
