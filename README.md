@@ -6,6 +6,8 @@ Zero dependencies, pure Blood `0.0.30` — scored **`94/100 (A)`** by `blood-sca
 
 **[Open Browser Studio](https://h4-labs.github.io/blood-sbom/)** · **[Releases](https://github.com/h4-labs/blood-sbom/releases/latest)**
 
+![blood-sbom browser studio auditing synthetic package.blood capabilities offline](docs/studio.png)
+
 ## Install in 10 Seconds
 
 ```bash
